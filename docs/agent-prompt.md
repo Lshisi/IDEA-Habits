@@ -33,6 +33,8 @@ IDEA 的默认字体，编辑器、终端、调试控制台都用它。
 - `vmware.vscode-boot-dev-pack` — Spring Boot 扩展包
 - IDEA Habits（IDEA 式提交面板、Git 日志、Maven 工具窗、布局、项目切换）：`code --install-extension lshisi.idea-habits`，或从 https://github.com/Lshisi/IDEA-Habits/releases 下载 `.vsix` 后 `code --install-extension <文件>`
 
+- 装完 IDEA Habits 后不要手动拖动、隐藏或移动任何视图：它在工作区第一次加载时会自己整理布局（隐藏原生 Git 视图、Maven 独立入口、资源管理器只留文件树和时间线），手工调整会打乱它。
+
 按需：
 - 有 Vue 前端仓库：`Vue.volar`
 - 需要远程开发：`ms-vscode-remote.remote-ssh`
