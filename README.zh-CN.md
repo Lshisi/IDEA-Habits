@@ -10,7 +10,7 @@
 
 ## 安装
 
-- **插件市场**：在扩展视图搜索 "IDEA Habits"。
+- **插件市场**：[IDEA Habits](https://marketplace.visualstudio.com/items?itemName=lshisi.idea-habits)，或在扩展视图搜索 "IDEA Habits"。
 - **从 Release 安装**：在 [Releases](https://github.com/Lshisi/IDEA-Habits/releases) 下载 `.vsix`，执行 `code --install-extension idea-habits-<版本>.vsix`。
 - 需要 VS Code 1.148+ 和内置 Git 扩展。Maven 操作通过 [Maven for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-maven) 执行（Java 扩展包里自带）。
 - 建议搭配 [IntelliJ IDEA Keybindings](https://marketplace.visualstudio.com/items?itemName=k--kato.intellij-idea-keybindings) 和 IntelliJ 主题（例如 Islands Dark）。

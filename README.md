@@ -11,7 +11,7 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 
 ## Install
 
-- **Marketplace**: search for "IDEA Habits" in the Extensions view.
+- **Marketplace**: [IDEA Habits](https://marketplace.visualstudio.com/items?itemName=lshisi.idea-habits), or search for "IDEA Habits" in the Extensions view.
 - **From a release**: download the `.vsix` from [Releases](https://github.com/Lshisi/IDEA-Habits/releases) and run `code --install-extension idea-habits-<version>.vsix`.
 - Requires VS Code 1.148+ and the built-in Git extension. Maven actions go through [Maven for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-maven) (part of the Extension Pack for Java).
 - Pairs well with [IntelliJ IDEA Keybindings](https://marketplace.visualstudio.com/items?itemName=k--kato.intellij-idea-keybindings) and an IntelliJ theme such as Islands Dark.

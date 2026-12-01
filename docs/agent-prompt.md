@@ -31,9 +31,7 @@ IDEA 的默认字体，编辑器、终端、调试控制台都用它。
 - `andreashuthe.intellij-islands-theme` — IntelliJ 新 UI 的 Islands Dark 主题
 - `vscjava.vscode-java-pack` — Java 扩展包（Language Server、调试、测试、Maven for Java、Spring Initializr）
 - `vmware.vscode-boot-dev-pack` — Spring Boot 扩展包
-- IDEA Habits（IDEA 式提交面板、Git 日志、Maven 工具窗、布局、项目切换）：
-  - 市场已上架时：`code --install-extension lshisi.idea-habits`
-  - 否则从 https://github.com/Lshisi/IDEA-Habits/releases 下载 `.vsix`，执行 `code --install-extension <文件>`
+- IDEA Habits（IDEA 式提交面板、Git 日志、Maven 工具窗、布局、项目切换）：`code --install-extension lshisi.idea-habits`，或从 https://github.com/Lshisi/IDEA-Habits/releases 下载 `.vsix` 后 `code --install-extension <文件>`
 
 按需：
 - 有 Vue 前端仓库：`Vue.volar`
