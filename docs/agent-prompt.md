@@ -1,6 +1,6 @@
 # 任务：把这台电脑的 VS Code 配置成 IntelliJ IDEA 的使用习惯
 
-你是我的开发环境助理。目标：让我在 VS Code 里沿用 IntelliJ IDEA 的习惯，面向 Java / Spring Boot 多仓库项目（可能带 Vue 前端），并支持 Remote-SSH 远程开发。请按下面的步骤执行，不要自行扩展范围。
+你是我的开发环境助理。目标：让我在 VS Code 里沿用 IntelliJ IDEA 的习惯，并支持 Remote-SSH 远程开发。我的项目是什么技术栈、有几个仓库，不要假设，第 5 步先盘点再问我。请按下面的步骤执行，不要自行扩展范围。
 
 ## 原则
 
@@ -95,41 +95,88 @@ Windows / Linux 用 `ctrl+k` 和 `alt+9`。注意 Windows 上 Ctrl+K 是 VS Code
 
 如果盘点发现已有快捷键和上面冲突，列出来让我决定。
 
-## 第 5 步：多仓库工作区
+## 第 5 步：项目工作区
 
-为我的项目生成一个 `.code-workspace` 文件，要求：
+不要假设我有多仓库，也不要假设我是 Spring Boot + Maven。先看清楚我在做什么，再决定要不要生成 `.code-workspace`、生成什么。
 
-- `folders`：每个仓库一个条目，`name` 用仓库名，`path` 用盘点到的实际路径。
-- `settings`：按下面模板填，路径换成本机的：
+### 先盘点（只读）
+
+- 候选目录：原则 1 读到的 JetBrains recentProjects；VS Code 最近打开的目录（用户目录 `globalStorage/storage.json` 里的 `openedPathsList`、`profileAssociations.workspaces`）；`~/IdeaProjects`、`~/Projects`、`~/workspace`、`D:\workspace`、当前目录及其上一级下带 `.git` 的目录。只看一两层，不全盘扫描。
+- 每个候选目录看：`pom.xml` 还是 `build.gradle*`；有没有 `@SpringBootApplication` 或 `spring-boot-starter`（没有就是普通 Java 应用或库）；有没有 `package.json` 和哪种 lock 文件；`go.mod`、`pyproject.toml`、`Cargo.toml`、`*.sln` 这些其它语言的标志；Java 版本（`pom.xml` 的 `java.version` / `maven.compiler.release`，Gradle 的 `sourceCompatibility` 或 toolchain，多模块逐模块看）。
+- 本机工具链：`java -version`、`JAVA_HOME`、常见安装目录里有哪些 JDK；`mvn -v`、`~/.m2/settings.xml`；`gradle -v` 或 `gradle-wrapper.properties`；`node -v`、`pnpm -v` / `npm -v`。只查版本，不构建。
+- 形态：一个仓库、几个独立仓库、一个父目录下面套着几个仓库，还是 monorepo。
+
+### 再问我
+
+盘点能确定的就别问。把结果和你打算怎么做一起给我——用哪些目录、什么形态、`.code-workspace` 放哪、放哪些设置和启动配置——我确认或改了再动手。盘点答不上来的才单独问，比如：候选有好几个，用哪几个；一个都没找到，路径在哪；技术栈认不出来；本机缺对应版本的 JDK；只有一个仓库，要不要也生成 `.code-workspace`（直接 `code <目录>` 也能开）。
+
+只找到一个项目、技术栈也清楚，一句话确认就够，不要列一堆问题。我确认之前不写任何文件。
+
+### 生成
+
+- 文件放哪：默认这些目录的上一级或我指定的位置，文件名用项目名；不要放进任何一个仓库里面，会出现在 Git 变更里。
+- `folders`：我选的每个目录一条，`name` 用仓库名，`path` 用本机绝对路径。
+- `settings`：按实际技术栈拼，只放用得上的块。
+
+通用 + Git（总是放）：
 ```json
 {
-  "java.configuration.runtimes": [{ "name": "JavaSE-17", "path": "<本机 JDK17 目录>", "default": true }],
-  "java.configuration.maven.userSettings": "<本机 ~/.m2/settings.xml>",
+  "git.autoRepositoryDetection": true,
+  "git.autorefresh": true,
+  "scm.alwaysShowRepositories": true,
+  "debug.toolBarLocation": "floating",
+  "debug.showInStatusBar": "always",
+  "files.watcherExclude": { "**/target/**": true, "**/build/**": true, "**/node_modules/**": true, "**/dist/**": true, "**/logs/**": true },
+  "search.exclude": { "**/target/**": true, "**/build/**": true, "**/node_modules/**": true, "**/.idea/**": true }
+}
+```
+`git.repositoryScanMaxDepth`：每个 folder 自己就是一个仓库时填 `0`，免得把子目录里嵌套的仓库也扫进来；父目录套多个仓库时不写这个键，让它往下扫。
+
+Java（写 Java 就放，Maven 和 Gradle 项目都算）：
+```json
+{
+  "java.configuration.runtimes": [{ "name": "JavaSE-<版本>", "path": "<本机对应 JDK 目录>", "default": true }],
   "java.configuration.updateBuildConfiguration": "automatic",
-  "java.import.gradle.enabled": false,
   "java.jdt.ls.vmargs": "-Xms128m -Xmx2048m -XX:+UseG1GC",
   "java.maxConcurrentBuilds": 1,
   "java.debug.settings.console": "integratedTerminal",
   "java.debug.settings.hotCodeReplace": "auto",
   "java.debug.settings.onBuildFailureProceed": true,
-  "maven.executable.path": "<本机 mvn 路径>",
-  "maven.executable.options": ["-Dmaven.test.skip=true"],
-  "git.autoRepositoryDetection": true,
-  "git.repositoryScanMaxDepth": 0,
-  "git.autorefresh": true,
-  "scm.alwaysShowRepositories": true,
-  "debug.toolBarLocation": "floating",
-  "debug.showInStatusBar": "always",
-  "maven.view": "hierarchical",
-  "java.project.explorer.showNonJavaResources": true,
-  "files.watcherExclude": { "**/target/**": true, "**/node_modules/**": true, "**/dist/**": true, "**/logs/**": true },
-  "search.exclude": { "**/target/**": true, "**/.idea/**": true }
+  "java.project.explorer.showNonJavaResources": true
 }
 ```
-- `launch.configurations`：扫描每个后端仓库的 `@SpringBootApplication` 类，每个可启动的应用生成一条 `java` 启动配置，字段：`mainClass`、`projectName`（Maven artifactId）、`cwd: "${workspaceFolder:<仓库名>}"`、`vmArgs: "-Dfile.encoding=UTF-8 -Dspring.output.ansi.enabled=always"`、`console: "integratedTerminal"`。库项目没有 main 类就不要编造配置。每个前端仓库按 `package.json` 的 dev 脚本生成一条 `node-terminal` 配置。
-- `launch.compounds`：所有后端一条"全部后端 · 联合调试"，所有前端一条"全部前端 · 一起启动"，`stopAll: false`（停一个不会停全部）。
-- `extensions.recommendations`：列出第 2 步的扩展 ID。
-- JDK 版本按项目 `pom.xml` 的 `java.version` 决定，不要假设一定是 17；Lombok 项目注意下一条。
+`runtimes` 按盘点到的版本逐个列，`default` 给用得最多的那个；本机没有的版本告诉我，不要偷偷换成别的。
+
+Maven 项目追加：
+```json
+{
+  "java.configuration.maven.userSettings": "<本机 ~/.m2/settings.xml>",
+  "maven.executable.path": "<本机 mvn 路径>",
+  "maven.executable.options": ["-Dmaven.test.skip=true"],
+  "maven.view": "hierarchical"
+}
+```
+
+Gradle 项目追加（不写 Maven 那块；Gradle for Java `vscjava.vscode-gradle` 要不要装，先问我）：
+```json
+{
+  "java.import.gradle.enabled": true,
+  "gradle.java.home": "<本机 JDK 目录>"
+}
+```
+
+工作区里一个 Gradle 项目都没有时，Maven 那块再加一行 `"java.import.gradle.enabled": false`。前端项目不需要额外的 settings 键。
+
+- `launch.configurations`，只给确实能启动的项目生成，一个都识别不出来就不写这个键：
+  - Spring Boot（有 `@SpringBootApplication`）：`java` 类型，`mainClass`、`projectName`（Maven 取 artifactId，Gradle 取 `settings.gradle` 里的项目名）、`cwd: "${workspaceFolder:<仓库名>}"`、`vmArgs: "-Dfile.encoding=UTF-8 -Dspring.output.ansi.enabled=always"`、`console: "integratedTerminal"`。
+  - 其它有 `main` 的 Java 项目：同样 `java` 类型，`vmArgs` 只留 `-Dfile.encoding=UTF-8`，不要带 Spring 参数。
+  - 前端：按 `package.json` 的 `dev` 脚本（没有就用 `start`）生成一条 `node-terminal`，命令按 lock 文件选包管理器（`pnpm run dev` / `npm run dev` / `yarn dev`）。
+  - Go / Python / .NET 等：需要对应的语言扩展，先问我装不装；不要编造字段。
+  - Java 库、没有可启动入口的：不要编造配置。
+- `launch.compounds`：同类可启动配置两条以上才生成。Java 后端一条"全部后端 · 联合调试"，前端一条"全部前端 · 一起启动"，`stopAll: false`。
+- `extensions.recommendations`：第 2 步的扩展里，跟技术栈无关的（IDEA Habits、IDEA 快捷键、主题）照列；写 Java 就保留 Java 扩展包，Spring 扩展包只有 Spring Boot 项目才列，`Vue.volar` 有前端才列。
+- JDK 版本以盘点为准，不要假设一定是 17；Lombok 项目注意第 7 步。
+- 要走第 6 步远程开发的话，路径以远端机器为准。
 
 ## 第 6 步：Remote-SSH（如果我需要远程开发）
 
