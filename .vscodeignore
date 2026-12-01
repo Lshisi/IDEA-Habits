@@ -1,0 +1,12 @@
+src/**
+node_modules/**
+tsconfig.json
+package-lock.json
+**/*.map
+preview/**
+*.vsix
+docs/**
+.github/**
+.vscode/**
+icon.svg
+README.zh-CN.md

@@ -1,0 +1,391 @@
+{
+  "name": "idea-habits",
+  "displayName": "IDEA Habits",
+  "description": "Keep your IntelliJ IDEA habits in VS Code: Commit tool window with changelists, Git Log with branch tree and graph, Maven tool window, IDEA-style layout and project switching.",
+  "version": "1.0.0",
+  "publisher": "lshisi",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.148.0"
+  },
+  "categories": [
+    "Other",
+    "SCM Providers"
+  ],
+  "keywords": [
+    "intellij idea",
+    "idea",
+    "jetbrains",
+    "git",
+    "commit",
+    "git log",
+    "maven",
+    "java",
+    "spring",
+    "tool window"
+  ],
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#1e1f22",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Lshisi/IDEA-Habits.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Lshisi/IDEA-Habits/issues"
+  },
+  "homepage": "https://github.com/Lshisi/IDEA-Habits#readme",
+  "extensionKind": [
+    "workspace"
+  ],
+  "extensionDependencies": [
+    "vscode.git"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "package": "npm run compile && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "@types/vscode": "^1.100.0",
+    "@vscode/codicons": "^0.0.46-24",
+    "@vscode/vsce": "^3.6.2",
+    "typescript": "^5.9.3"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "ideaHabits.open",
+        "title": "打开提交面板",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.log",
+        "title": "打开 / 收起底部 Git 日志",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.refresh",
+        "title": "刷新改动与日志",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.layout",
+        "title": "应用 IDEA 布局",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.restoreLayout",
+        "title": "恢复 VS Code 默认视图位置",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.openRecentProject",
+        "title": "最近项目…",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.openProject",
+        "title": "打开项目…",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.maven.syncAll",
+        "title": "同步所有 Maven 项目（重新扫描 pom.xml）",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "ideaHabits.maven.reloadAll",
+        "title": "重新加载所有 Maven 项目（更新 Java 项目配置）",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "ideaHabits.maven.addProject",
+        "title": "添加 Maven 项目…",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(add)"
+      },
+      {
+        "command": "ideaHabits.maven.runGoal",
+        "title": "运行 Maven 阶段或收藏命令…",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ideaHabits.maven.skipTests",
+        "title": "跳过测试：当前关闭，点击开启",
+        "category": "IDEA Habits · Maven",
+        "icon": {
+          "light": "media/skip-tests-light.svg",
+          "dark": "media/skip-tests.svg"
+        }
+      },
+      {
+        "command": "ideaHabits.maven.skipTestsOff",
+        "title": "跳过测试：当前开启，点击关闭",
+        "category": "IDEA Habits · Maven",
+        "icon": {
+          "light": "media/skip-tests-on-light.svg",
+          "dark": "media/skip-tests-on.svg"
+        }
+      },
+      {
+        "command": "ideaHabits.maven.executeGoal",
+        "title": "执行 Maven 命令…",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "ideaHabits.maven.history",
+        "title": "最近的 Maven 命令…",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(history)"
+      },
+      {
+        "command": "ideaHabits.maven.offline",
+        "title": "离线模式：当前关闭，点击开启",
+        "category": "IDEA Habits · Maven",
+        "icon": {
+          "light": "media/offline-light.svg",
+          "dark": "media/offline.svg"
+        }
+      },
+      {
+        "command": "ideaHabits.maven.offlineOff",
+        "title": "离线模式：当前开启，点击关闭",
+        "category": "IDEA Habits · Maven",
+        "icon": {
+          "light": "media/offline-on-light.svg",
+          "dark": "media/offline-on.svg"
+        }
+      },
+      {
+        "command": "ideaHabits.maven.settings",
+        "title": "Maven 设置",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "ideaHabits.maven.refresh",
+        "title": "重新扫描 pom.xml",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ideaHabits.maven.toggleProfile",
+        "title": "切换 Maven Profile",
+        "category": "IDEA Habits · Maven"
+      },
+      {
+        "command": "ideaHabits.maven.projectGoal",
+        "title": "运行阶段或收藏命令…",
+        "category": "IDEA Habits · Maven",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ideaHabits.maven.openPom",
+        "title": "打开 pom.xml",
+        "category": "IDEA Habits · Maven"
+      },
+      {
+        "command": "ideaHabits.maven.effectivePom",
+        "title": "显示有效 POM",
+        "category": "IDEA Habits · Maven"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "ideaHabits.maven.syncMenu",
+        "label": "Maven 同步",
+        "icon": "$(sync)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "idea-habits-maven",
+          "title": "Maven",
+          "icon": "media/maven.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "idea-habits-git",
+          "title": "Git",
+          "icon": "media/git.svg"
+        }
+      ]
+    },
+    "views": {
+      "scm": [
+        {
+          "id": "ideaHabits.changes",
+          "name": "提交",
+          "type": "webview",
+          "when": "workbenchState != empty"
+        }
+      ],
+      "idea-habits-maven": [
+        {
+          "id": "ideaHabits.mavenProjects",
+          "name": "Maven",
+          "contextualTitle": "Maven",
+          "icon": "media/maven.svg"
+        }
+      ],
+      "idea-habits-git": [
+        {
+          "id": "ideaHabits.history",
+          "name": "日志",
+          "type": "webview"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "ideaHabits.openRecentProject"
+        },
+        {
+          "command": "ideaHabits.openProject"
+        },
+        {
+          "command": "ideaHabits.maven.skipTestsOff",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.maven.offlineOff",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.maven.toggleProfile",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.maven.projectGoal",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.maven.openPom",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.maven.effectivePom",
+          "when": "never"
+        }
+      ],
+      "view/title": [
+        {
+          "submenu": "ideaHabits.maven.syncMenu",
+          "when": "view == ideaHabits.mavenProjects",
+          "group": "navigation@00"
+        },
+        {
+          "command": "ideaHabits.maven.addProject",
+          "when": "view == ideaHabits.mavenProjects",
+          "group": "navigation@10"
+        },
+        {
+          "command": "ideaHabits.maven.runGoal",
+          "when": "view == ideaHabits.mavenProjects",
+          "group": "navigation@20"
+        },
+        {
+          "command": "ideaHabits.maven.skipTests",
+          "when": "view == ideaHabits.mavenProjects && !ideaHabitsMavenSkipTests",
+          "group": "navigation@30"
+        },
+        {
+          "command": "ideaHabits.maven.skipTestsOff",
+          "when": "view == ideaHabits.mavenProjects && ideaHabitsMavenSkipTests",
+          "group": "navigation@30"
+        },
+        {
+          "command": "ideaHabits.maven.executeGoal",
+          "when": "view == ideaHabits.mavenProjects",
+          "group": "navigation@40"
+        },
+        {
+          "command": "ideaHabits.maven.history",
+          "when": "view == ideaHabits.mavenProjects",
+          "group": "navigation@45"
+        },
+        {
+          "command": "ideaHabits.maven.offline",
+          "when": "view == ideaHabits.mavenProjects && !ideaHabitsMavenOffline",
+          "group": "navigation@50"
+        },
+        {
+          "command": "ideaHabits.maven.offlineOff",
+          "when": "view == ideaHabits.mavenProjects && ideaHabitsMavenOffline",
+          "group": "navigation@50"
+        },
+        {
+          "command": "ideaHabits.maven.settings",
+          "when": "view == ideaHabits.mavenProjects",
+          "group": "navigation@90"
+        }
+      ],
+      "ideaHabits.maven.syncMenu": [
+        {
+          "command": "ideaHabits.maven.syncAll",
+          "group": "1@10"
+        },
+        {
+          "command": "ideaHabits.maven.reloadAll",
+          "group": "1@20"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ideaHabits.maven.projectGoal",
+          "when": "view == ideaHabits.mavenProjects && viewItem == ideaHabitsMavenProject",
+          "group": "inline@1"
+        },
+        {
+          "command": "ideaHabits.maven.projectGoal",
+          "when": "view == ideaHabits.mavenProjects && viewItem == ideaHabitsMavenProject",
+          "group": "1_run@10"
+        },
+        {
+          "command": "ideaHabits.maven.openPom",
+          "when": "view == ideaHabits.mavenProjects && viewItem == ideaHabitsMavenProject",
+          "group": "9_pom@10"
+        },
+        {
+          "command": "ideaHabits.maven.effectivePom",
+          "when": "view == ideaHabits.mavenProjects && viewItem == ideaHabitsMavenProject",
+          "group": "9_pom@20"
+        }
+      ]
+    },
+    "description": "IDEA-style Commit tool window, Git Log, Maven tool window, workbench layout and project switching for developers who know IntelliJ IDEA.",
+    "keybindings": [
+      {
+        "key": "cmd+k",
+        "mac": "cmd+k",
+        "command": "ideaHabits.open",
+        "when": "!terminalFocus"
+      },
+      {
+        "key": "cmd+9",
+        "mac": "cmd+9",
+        "command": "ideaHabits.log",
+        "when": "!terminalFocus"
+      }
+    ]
+  }
+}
