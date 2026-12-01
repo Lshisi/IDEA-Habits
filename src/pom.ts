@@ -123,8 +123,12 @@ export function organize(projects: PomProject[]): PomWorkspace {
 
 /* Every pom.xml under the workspace folders, with the same exclusions as Maven for Java. */
 export async function discover(): Promise<PomWorkspace> {
-  const excluded = vscode.workspace.getConfiguration('maven').get<string[]>('excludedFolders', []);
-  const uris = await vscode.workspace.findFiles('**/pom.xml', `{${excluded.join(',')}}`);
+  // maven.excludedFolders is resource-scoped: "Unlink" writes it per workspace folder, so read it the same way.
+  const excluded = (scope?: vscode.Uri) => `{${vscode.workspace.getConfiguration('maven', scope).get<string[]>('excludedFolders', []).join(',')}}`;
+  const folders = vscode.workspace.workspaceFolders || [];
+  const uris = folders.length ?
+    (await Promise.all(folders.map(folder => vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/pom.xml'), excluded(folder.uri))))).flat() :
+    await vscode.workspace.findFiles('**/pom.xml', excluded());
   const projects = (await Promise.all(uris.map(uri => readPom(uri.fsPath)))).filter((project): project is PomProject => !!project);
   for (const project of projects) for (const profile of project.profiles) profile.project = project.name || project.artifactId;
   return organize(projects);

@@ -161,6 +161,16 @@ export class GitActions {
     return `已检出 ${commit.hash.slice(0, 7)}`;
   }
 
+  /* IDEA log toolbar "New Branch": create from HEAD and check out, in every repository in scope. */
+  async createBranch(repos: NativeRepository[]): Promise<string | undefined> {
+    if (!repos.length) return '没有需要操作的仓库。';
+    const created = await this.newName('新建分支', '', repos);
+    if (!created) return '已取消。';
+    if (!await this.confirm(`在当前提交上创建并检出分支 ${created}？`, repos, '创建')) return '已取消。';
+    for (const repo of repos) await this.execute(repo, ['checkout', '-b', created]);
+    return `已创建分支 ${created}`;
+  }
+
   async resetTo(commit: Commit, repo: NativeRepository): Promise<string | undefined> {
     const mode = await vscode.window.showQuickPick([
       { label: 'Soft', description: '保留改动并暂存', args: '--soft' },

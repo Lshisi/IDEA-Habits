@@ -6,12 +6,17 @@ const MAVEN_EXTENSION = 'vscjava.vscode-maven';
 const SKIP_TESTS_OPTION = '-Dmaven.test.skip=true';
 const OFFLINE_OPTION = '-o';
 const SKIP_TESTS_PATTERN = /^-D(maven\.test\.skip|skipTests)(=|$)/;
+const RECENT_GOALS = 'mavenRecentGoals';
+const RECENT_GOAL_LIMIT = 20;
 type MavenOptions = string | string[];
 type Flag = 'skipTests' | 'offline';
 
 interface ProjectPick extends vscode.QuickPickItem {
+  name: string;
   pomPath: string;
 }
+
+type GoalPick = vscode.QuickPickItem & { goal?: string };
 
 /* IDEA's Maven tool window, mapped onto the commands and settings of "Maven for Java".
  * Every execution goes through that extension's terminal (same mvn, settings.xml and options). */
@@ -19,24 +24,34 @@ export class MavenTools implements vscode.Disposable {
   private readonly subscriptions: vscode.Disposable[] = [];
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
+  private recentGoals: string[];
   skipTests = false;
   offline = false;
 
-  constructor(private readonly log: (text: string) => void) {
+  constructor(private readonly context: vscode.ExtensionContext, private readonly log: (text: string) => void) {
+    this.recentGoals = context.workspaceState.get<string[]>(RECENT_GOALS, []);
     this.subscriptions.push(
       ...Object.entries({
         'ideaHabits.maven.syncAll': () => this.syncAll(),
         'ideaHabits.maven.reloadAll': () => this.reloadAll(),
         'ideaHabits.maven.refresh': () => this.reload(),
         'ideaHabits.maven.addProject': () => this.addProject(),
+        'ideaHabits.maven.unlinkProject': (argument: { pomPath?: string }) => this.unlinkProject(argument?.pomPath),
         'ideaHabits.maven.runGoal': () => this.run('maven.goal.execute'),
         'ideaHabits.maven.executeGoal': () => this.executeGoal(),
         'ideaHabits.maven.history': () => this.run('maven.history'),
+        'ideaHabits.maven.generateSources': () => this.onRoots(['generate-sources']),
+        'ideaHabits.maven.downloadSources': () => this.downloadSources(),
         'ideaHabits.maven.skipTests': () => this.toggle('skipTests'),
         'ideaHabits.maven.skipTestsOff': () => this.toggle('skipTests'),
         'ideaHabits.maven.offline': () => this.toggle('offline'),
         'ideaHabits.maven.offlineOff': () => this.toggle('offline'),
         'ideaHabits.maven.settings': () => this.run('workbench.action.openSettings', '@ext:vscjava.vscode-maven'),
+        /* Rows of the Maven view: a lifecycle phase, or a goal on one POM (no goal: Maven for Java asks). */
+        'ideaHabits.maven.phase': (argument: { pomPath?: string; phase?: string }) => argument?.pomPath && argument.phase ?
+          this.run(`maven.goal.${argument.phase}`, { pomPath: argument.pomPath }) : Promise.resolve(),
+        'ideaHabits.maven.goal': (argument: { pomPath?: string; goal?: string }) => argument?.pomPath ?
+          this.run('maven.goal.custom', argument.pomPath, argument.goal) : Promise.resolve(),
         'ideaHabits.maven.projectGoal': (argument: { pomPath?: string }) => argument?.pomPath ?
           this.run('maven.goal.execute', { uri: vscode.Uri.file(path.dirname(argument.pomPath)).toString() }) : Promise.resolve(),
         'ideaHabits.maven.openPom': (argument: { pomPath?: string }) => argument?.pomPath ?
@@ -152,22 +167,111 @@ export class MavenTools implements vscode.Disposable {
     return vscode.commands.executeCommand('ideaHabits.mavenProjects.refresh');
   }
 
-  /* IDEA "Execute Maven Goal": pick a project, type the goals, Maven for Java runs them in its terminal. */
-  private async executeGoal(): Promise<void> {
+  private async projectPicks(): Promise<ProjectPick[]> {
     const workspace = await discover();
-    const items: ProjectPick[] = workspace.projects.map(project => {
+    return workspace.projects.map(project => {
       const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.pomPath));
       return {
-        label: `$(package) ${project.name || project.artifactId}`,
-        description: folder ? path.relative(folder.uri.fsPath, project.pomPath) : project.pomPath,
-        pomPath: project.pomPath
+        label: `$(package) ${project.name || project.artifactId}`, name: project.name || project.artifactId,
+        description: folder ? path.relative(folder.uri.fsPath, project.pomPath) : project.pomPath, pomPath: project.pomPath
       };
     }).sort((a, b) => (a.description || '').localeCompare(b.description || ''));
+  }
+
+  private async pickProject(placeHolder: string): Promise<ProjectPick | undefined> {
+    const items = await this.projectPicks();
     if (!items.length) throw new Error('工作区里没有找到 pom.xml。');
-    const project = await vscode.window.showQuickPick(items, { title: 'Maven', placeHolder: '选择要执行命令的 Maven 项目', matchOnDescription: true });
+    return vscode.window.showQuickPick(items, { title: 'Maven', placeHolder, matchOnDescription: true });
+  }
+
+  /* IDEA "Execute Maven Goal": type a command or pick a recent one, then the project it runs on.
+   * Maven for Java runs it in its terminal and keeps its own history too. */
+  private async executeGoal(): Promise<void> {
+    const goal = await this.pickGoal();
+    if (!goal) return;
+    const project = await this.pickProject('选择要执行命令的 Maven 项目');
     if (!project) return;
-    this.log(`maven · custom goal · ${project.pomPath}`);
-    await vscode.commands.executeCommand('maven.goal.custom', project.pomPath);
+    this.log(`maven · custom goal · ${project.pomPath} · ${goal}`);
+    await this.run('maven.goal.custom', project.pomPath, goal);
+    this.recentGoals = [goal, ...this.recentGoals.filter(item => item !== goal)].slice(0, RECENT_GOAL_LIMIT);
+    await this.context.workspaceState.update(RECENT_GOALS, this.recentGoals);
+  }
+
+  /* The typed text becomes a "run this" entry above the recent commands that contain it. */
+  private pickGoal(): Promise<string | undefined> {
+    return new Promise(resolve => {
+      const pick = vscode.window.createQuickPick<GoalPick>();
+      pick.title = 'Maven';
+      pick.placeholder = '输入 Maven 命令（目标与参数），或选择最近执行的命令';
+      const render = () => {
+        const typed = pick.value.trim();
+        const recent = this.recentGoals.filter(goal => !typed || goal.includes(typed)).map((goal): GoalPick => ({ label: goal, description: '最近执行', goal }));
+        pick.items = typed && !this.recentGoals.includes(typed) ? [{ label: `$(play) 运行 "${typed}"`, description: '新命令', goal: typed }, ...recent] : recent;
+      };
+      let chosen: string | undefined;
+      pick.onDidChangeValue(render);
+      pick.onDidAccept(() => { chosen = pick.selectedItems[0]?.goal; pick.hide(); });
+      pick.onDidHide(() => { pick.dispose(); resolve(chosen); });
+      render();
+      pick.show();
+    });
+  }
+
+  /* IDEA "Generate Sources and Update Folders for All Projects" and "Download Sources and/or Documentation":
+   * the goals run on every root POM; aggregators bring their modules along. */
+  private async onRoots(goals: string[]): Promise<void> {
+    const workspace = await discover();
+    if (!workspace.roots.length) throw new Error('工作区里没有找到 pom.xml。');
+    this.log(`maven · ${goals.join(' ')} · ${workspace.roots.length} root(s)`);
+    for (const root of workspace.roots) await this.run('maven.goal.custom', root.pomPath, goals.join(' '));
+  }
+
+  private async downloadSources(): Promise<void> {
+    const choices: GoalPick[] = [
+      { label: '$(file-code) 源代码', description: 'dependency:sources', picked: true, goal: 'dependency:sources' },
+      { label: '$(book) 文档（Javadoc）', description: 'dependency:resolve -Dclassifier=javadoc', goal: 'dependency:resolve -Dclassifier=javadoc' }
+    ];
+    const picked = await vscode.window.showQuickPick(choices, { title: 'Maven', placeHolder: '下载源代码和/或文档：选择要下载的内容', canPickMany: true });
+    const goals = picked?.flatMap(item => item.goal ? [item.goal] : []) ?? [];
+    if (!goals.length) return;
+    await this.onRoots(goals);
+  }
+
+  /* IDEA "Unlink Maven Projects": the project leaves the tool window and Maven for Java's list through
+   * maven.excludedFolders of its workspace folder; "Add Maven Projects" takes it back. */
+  private async unlinkProject(pomPath?: string): Promise<void> {
+    const items = await this.projectPicks();
+    if (!items.length) throw new Error('工作区里没有找到 pom.xml。');
+    /* A row's context menu names the project; the toolbar button asks. */
+    const project = items.find(item => item.pomPath === pomPath) ??
+      await vscode.window.showQuickPick(items, { title: 'Maven', placeHolder: '取消链接 Maven 项目：从工具窗和 Maven for Java 中隐藏', matchOnDescription: true });
+    if (!project) return;
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.pomPath));
+    const relative = folder ? path.relative(folder.uri.fsPath, path.dirname(project.pomPath)).replace(/\\/g, '/') : undefined;
+    if (!folder || relative === undefined) return;
+    if (!relative) throw new Error(`${project.name} 就是工作区文件夹本身，不能取消链接；请改为移除该工作区文件夹。`);
+    const config = vscode.workspace.getConfiguration('maven', folder.uri);
+    const excluded = config.get<string[]>('excludedFolders', []);
+    if (!excluded.includes(relative)) {
+      await config.update('excludedFolders', [...excluded, relative], vscode.ConfigurationTarget.WorkspaceFolder);
+      this.log(`maven · unlink ${project.pomPath} · excluded ${relative}`);
+    }
+    await this.syncAll();
+  }
+
+  /* "Add Maven Projects" also takes back a project hidden by "Unlink". */
+  private async unexclude(pom: vscode.Uri): Promise<void> {
+    const folder = vscode.workspace.getWorkspaceFolder(pom);
+    if (!folder) return;
+    const relative = path.relative(folder.uri.fsPath, path.dirname(pom.fsPath)).replace(/\\/g, '/');
+    if (!relative) return;
+    const config = vscode.workspace.getConfiguration('maven', folder.uri);
+    const excluded = config.get<string[]>('excludedFolders', []);
+    const kept = excluded.filter(entry => entry !== relative && entry !== `**/${relative}`);
+    if (kept.length !== excluded.length) {
+      await config.update('excludedFolders', kept, vscode.ConfigurationTarget.WorkspaceFolder);
+      this.log(`maven · unexclude ${relative}`);
+    }
   }
 
   /* IDEA "Add Maven Projects": pick pom.xml files; folders outside the workspace are linked to it. */
@@ -177,6 +281,7 @@ export class MavenTools implements vscode.Disposable {
       defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri, filters: { Maven: ['xml'] }
     });
     if (!picked?.length) return;
+    for (const uri of picked) await this.unexclude(uri);
     const folders = vscode.workspace.workspaceFolders || [];
     const additions: vscode.Uri[] = [];
     for (const uri of picked) {

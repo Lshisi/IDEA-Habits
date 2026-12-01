@@ -1,0 +1,50 @@
+/* Commit tool window (left sidebar): 提交 | 搁置 | 贮藏. Loaded by ui.js for body[data-view="commit"]. */
+body[data-view="commit"] { --bg: var(--vscode-sideBar-background, #191a1c); --tree-inset: 6px; --tree-indent: 20px; }
+.commit-layout { display: flex; flex-direction: column; height: 100%; }
+/* IDEA's Commit tool window header: 提交 | 搁置 | 贮藏 */
+.commit-tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+.commit-tab { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 8px 10px 6px; font-size: 12.5px; color: var(--muted); border-radius: 0; }
+.commit-tab:hover { color: var(--fg); }
+.commit-tab.active { color: var(--fg); border-bottom-color: var(--vscode-textLink-foreground, #548af7); }
+.tab-body { flex: 1; min-height: 80px; display: flex; flex-direction: column; }
+.tab-body > * { flex: 1; min-height: 0; }
+.change-tree { flex: 1; min-height: 80px; overflow: auto; padding-bottom: 15px; }
+/* 搁置 (Shelf) and 贮藏 (Stash) lists, grouped by repository like the changes tree */
+.entry-list { flex: 1; min-height: 80px; overflow: auto; padding: 2px 0 15px; }
+.entry-repo { padding-top: 6px; }
+.entry-row { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 10px 3px calc(var(--tree-inset) + var(--tree-indent)); white-space: nowrap; cursor: pointer; }
+.entry-row:hover, .entry-row.active-row { background: var(--hover); }
+.entry-row.active-row { background: var(--selection); }
+.entry-icon { flex: 0 0 14px; color: var(--muted); font-size: 14px; }
+.entry-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.entry-name.recycled { color: var(--muted); }
+.entry-meta { font-size: 11px; flex: 0 0 auto; }
+.entry-flag { font-size: 10px; padding: 0 5px; border-radius: 3px; background: rgba(128, 128, 128, .18); color: var(--muted); flex: 0 0 auto; }
+.entry-files { padding: 2px 0 4px; }
+.entry-file, .entry-files-hint { padding-left: calc(var(--tree-inset) + var(--tree-indent) + 26px); }
+.entry-files-hint { font-size: 11px; color: var(--muted); padding-top: 4px; padding-bottom: 4px; }
+.changes-root { display: flex; align-items: center; gap: 6px; padding: 5px 12px 5px var(--tree-inset); min-height: 30px; }
+.root-title { font-weight: 600; }
+.branch-badge { max-width: 38%; padding: 0 6px; border-radius: 3px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; background: rgba(128, 128, 128, .18); color: var(--muted); }
+.change-row { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 10px 3px calc(var(--tree-inset) + 2 * var(--tree-indent) + 22px); white-space: nowrap; cursor: pointer; }
+.change-row:hover { background: var(--hover); }
+.change-row.active-row { background: var(--selection); }
+.file-name { flex-shrink: 0; }
+.file-directory { min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; font-size: 11px; flex: 1; }
+.repo-error { padding: 8px 12px 8px 24px; white-space: pre-wrap; color: var(--vscode-errorForeground, #ed8796); font-size: 12px; }
+.commit-footer { border-top: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+/* `display: flex` above would beat the user-agent rule for [hidden] */
+.commit-footer[hidden] { display: none; }
+.commit-options { display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 11px; }
+.commit-options label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.commit-options input { margin: 0; }
+.commit-options select { max-width: 43%; height: 24px; padding: 1px 3px; border-color: transparent; background: transparent; color: var(--muted); }
+#commit-message { resize: vertical; width: 100%; min-height: 100px; height: 145px; max-height: 35vh; padding: 9px; font-family: var(--vscode-editor-font-family, monospace); font-size: 13px; line-height: 1.5; }
+.selection-summary { font-size: 11px; color: var(--muted); }
+.commit-buttons { display: flex; align-items: center; gap: 7px; }
+.primary, .secondary { border-radius: 4px; min-height: 29px; padding: 4px 12px; white-space: nowrap; }
+.primary { background: var(--blue); color: var(--vscode-button-foreground, #fff); border-color: var(--vscode-button-border, transparent); }
+.primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground, #467ff2); }
+.secondary { background: var(--vscode-button-secondaryBackground, #2d3035); color: var(--vscode-button-secondaryForeground, var(--fg)); border-color: var(--line); }
+.secondary:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, #383c42); }
+@media (max-width: 300px) { body[data-view="commit"] { --tree-indent: 16px; } .branch-badge { max-width: 25%; } .commit-options { flex-wrap: wrap; } .commit-options select { max-width: 100%; } .commit-buttons { gap: 4px; } .primary, .secondary { padding: 4px 8px; } }

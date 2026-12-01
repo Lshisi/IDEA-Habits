@@ -66,6 +66,8 @@ export interface HistoryFile {
   path: string;
   oldPath?: string;
   status: string;
+  /* Stash entries store untracked files in a third parent commit. */
+  untracked?: boolean;
 }
 
 export interface HistoryDetail {
@@ -73,3 +75,29 @@ export interface HistoryDetail {
   message: string;
   files: HistoryFile[];
 }
+
+/* IDEA's Shelf: one patch file under <repo>/.idea/shelf, read by IDEA as well. */
+export interface ShelvedChangeList {
+  id: string;
+  repoId: string;
+  repoName: string;
+  name: string;
+  fileName: string;
+  path: string;
+  time: number;
+  recycled: boolean;
+  files: HistoryFile[];
+}
+
+export interface StashEntry {
+  id: string;
+  repoId: string;
+  repoName: string;
+  ref: string;
+  hash: string;
+  message: string;
+  time: number;
+  untracked: boolean;
+}
+
+export type UpdateMode = 'merge' | 'rebase' | 'fetch';

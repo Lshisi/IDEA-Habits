@@ -1,0 +1,54 @@
+/* Maven tool window (left sidebar). Base toolbar / menu / empty-state styles come from style.css. */
+body[data-view="maven"] {
+  --bg: var(--vscode-sideBar-background, #191a1c);
+  --mv-pressed: var(--vscode-toolbar-hoverBackground, #383a42);
+}
+.mv-layout { display: flex; flex-direction: column; height: 100%; }
+
+/* Toolbar: IDEA's order with separators; "Sync All" is a split button. */
+.mv-toolbar { display: flex; align-items: center; gap: 2px; padding: 4px 8px; min-height: 34px; border-bottom: 1px solid var(--line); }
+.mv-toolbar .tool-button { height: 26px; min-width: 26px; padding: 1px 5px; }
+.mv-split { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.mv-split .tool-button { border-radius: 0; }
+.mv-split .tool-button:hover:not(:disabled) { background: var(--hover); }
+.mv-split-main { border-right: 1px solid var(--line); }
+.mv-split-arrow { min-width: 18px; padding: 1px 2px; }
+.mv-split-arrow .codicon { font-size: 14px; }
+.mv-separator { width: 1px; height: 18px; margin: 0 5px; background: var(--line); flex: 0 0 1px; }
+.mv-toggle.active { background: var(--mv-pressed); }
+.mv-badged { position: relative; display: inline-flex; width: 16px; height: 16px; }
+.mv-badged .codicon:last-child { position: absolute; right: -6px; bottom: -4px; font-size: 10px; color: #5c9dff; }
+.mv-image { display: inline-block; width: 16px; height: 16px; background: center / contain no-repeat; }
+.mv-image-offline { background-image: url("offline.svg"); }
+.mv-image-skip-tests { background-image: url("skip-tests.svg"); }
+body.vscode-light .mv-image-offline { background-image: url("offline-light.svg"); }
+body.vscode-light .mv-image-skip-tests { background-image: url("skip-tests-light.svg"); }
+
+/* Tree: one indent step per level, chevron column kept for leaves so icons line up like IDEA's. */
+.mv-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 12px; }
+.mv-row { display: flex; align-items: center; gap: 6px; height: 24px; padding-right: 8px; white-space: nowrap; user-select: none; }
+.mv-row:hover { background: var(--hover); }
+.mv-row.selected, .mv-row.selected:hover { background: var(--selection); }
+.mv-row.selected .mv-label { color: var(--vscode-list-activeSelectionForeground, var(--fg)); }
+.mv-caret, .mv-caret-space { width: 16px; height: 16px; flex: 0 0 16px; }
+.mv-caret .codicon { font-size: 16px; }
+.mv-icon { width: 16px; height: 16px; flex: 0 0 16px; background: center / contain no-repeat; }
+.mv-icon-project { background-image: url("maven-project.svg"); }
+.mv-icon-folderGear { background-image: url("maven-folder-gear.svg"); }
+.mv-icon-folderMaven { background-image: url("maven-folder-m.svg"); }
+body.vscode-light .mv-icon-project { background-image: url("maven-project-light.svg"); }
+body.vscode-light .mv-icon-folderGear { background-image: url("maven-folder-gear-light.svg"); }
+body.vscode-light .mv-icon-folderMaven { background-image: url("maven-folder-m-light.svg"); }
+.mv-icon.codicon { background: none; }
+.mv-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* IDEA: "Skip Tests" strikes the test phase through in the muted colour; it stays runnable. */
+.mv-skipped { text-decoration: line-through; color: var(--muted); }
+.mv-description { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+.mv-row input.checkbox { margin: 0; }
+.mv-inline { display: none; align-items: center; justify-content: center; margin-left: auto; height: 20px; min-width: 20px; padding: 0 3px; background: transparent; border: 0; border-radius: 3px; color: var(--fg); cursor: pointer; }
+.mv-inline .codicon { font-size: 14px; }
+.mv-row:hover .mv-inline, .mv-row.selected .mv-inline, .mv-inline:focus-visible { display: inline-flex; }
+.mv-inline:hover { background: var(--hover); }
+
+/* The "Reload" entry of the sync dropdown carries IDEA's red sync icon. */
+.menu-icon.mv-reload { color: #e06c75; }

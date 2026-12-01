@@ -10,3 +10,4 @@ docs/**
 .vscode/**
 icon.svg
 README.zh-CN.md
+.idea/**

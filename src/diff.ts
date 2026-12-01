@@ -1,4 +1,23 @@
 import * as vscode from 'vscode';
+import * as path from 'node:path';
+import { GitClient } from './git';
+import { Change, GitApi, NativeRepository } from './types';
+
+export const EMPTY_SCHEME = 'idea-habits-empty';
+
+/* The empty side of an addition or a deletion. */
+export const emptyUri = (file: string): vscode.Uri => vscode.Uri.from({ scheme: EMPTY_SCHEME, path: '/' + path.basename(file) });
+
+/* IDEA "Show Diff" of a local change: the HEAD version against the working file. */
+export function workingDiff(api: GitApi, git: GitClient, repo: NativeRepository, change: Change):
+  { left: vscode.Uri; right: vscode.Uri; title: string } {
+  const file = path.basename(change.path);
+  const empty = emptyUri(change.path);
+  const newInIndex = change.index === 'A' && !change.oldPath;
+  const left = change.untracked || newInIndex ? empty : api.toGitUri(git.fileUri(repo, change.oldPath || change.path), 'HEAD');
+  const right = change.status === 'D' ? empty : git.fileUri(repo, change.path);
+  return { left, right, title: `${file} · ${path.basename(repo.rootUri.fsPath)}（HEAD ↔ 当前文件）` };
+}
 
 /** A shared diff slot, independent of the user's setting for ordinary preview tabs. */
 export class SharedDiffEditor {

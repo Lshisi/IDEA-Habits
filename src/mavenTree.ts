@@ -1,66 +1,120 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
+import { attachWebview } from './webview';
 import { discover, knownGoals, pluginPrefix, PomPlugin, PomProject, PomRepository, PomWorkspace } from './pom';
 import { MavenTools } from './maven';
 
 const MAVEN_VIEW = 'ideaHabits.mavenProjects';
+// Set once the scan is done: the view's `when` and the layout step read it, so a workspace without
+// any pom.xml gets no Maven entry in the activity bar.
+export const MAVEN_CONTEXT_KEY = 'ideaHabitsMavenProjects';
 const PHASES = ['clean', 'validate', 'compile', 'test', 'package', 'verify', 'install', 'site', 'deploy'];
 const CENTRAL: PomRepository = { id: 'central', url: 'https://repo.maven.apache.org/maven2' };
 
-type Node =
-  | { kind: 'profiles' }
-  | { kind: 'profile'; id: string; active: boolean; projects: string[] }
-  | { kind: 'project'; project: PomProject }
-  | { kind: 'menu'; title: 'Lifecycle' | 'Plugins' | 'Repositories'; project: PomProject }
-  | { kind: 'phase'; project: PomProject; phase: string }
-  | { kind: 'plugin'; project: PomProject; plugin: PomPlugin }
-  | { kind: 'goal'; project: PomProject; plugin: PomPlugin; goal: string }
-  | { kind: 'repository'; repository: PomRepository };
+// IDEA's node titles follow the IDE language; phases and goals keep their Maven names.
+const TITLES = {
+  zh: { profiles: '概要文件', lifecycle: '生存期', plugins: '插件', repositories: '仓库' },
+  en: { profiles: 'Profiles', lifecycle: 'Lifecycle', plugins: 'Plugins', repositories: 'Repositories' }
+};
 
-const theme = (id: string) => new vscode.ThemeIcon(id);
-const icon = (context: vscode.ExtensionContext, dark: string, light: string) => ({
-  dark: vscode.Uri.joinPath(context.extensionUri, 'media', dark), light: vscode.Uri.joinPath(context.extensionUri, 'media', light)
-});
+type Icon = 'project' | 'folderGear' | 'folderMaven' | 'gear' | 'plugin' | 'goal' | 'cloud';
+type Kind = 'profiles' | 'profile' | 'project' | 'lifecycle' | 'plugins' | 'repositories' | 'phase' | 'plugin' | 'goal' | 'repository';
+
+// What the webview draws: the whole tree travels in one message, a workspace has at most a few hundred nodes.
+export interface TreeNode {
+  id: string;
+  kind: Kind;
+  icon: Icon;
+  label: string;
+  description?: string;
+  tooltip?: string;
+  children?: TreeNode[];
+  pomPath?: string;
+  phase?: string;
+  goal?: string;
+  profile?: string;
+  checked?: boolean;
+  // IDEA: with "Skip Tests" on, the test phase is struck through and still runnable.
+  skipped?: boolean;
+}
+
 const label = (project: PomProject) => project.name || project.artifactId;
 
-/* IDEA's Maven tool window: Profiles, then every root project with Lifecycle / Plugins / Repositories
- * and its modules nested. Phases and goals run through Maven for Java's commands and terminal. */
-export class MavenTree implements vscode.TreeDataProvider<Node>, vscode.Disposable {
+// IDEA's Maven tool window as a webview view: toolbar, tree, strikethrough and selection are drawn
+// by media/maven.js; every Maven run still goes through the commands of Maven for Java.
+export class MavenView implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly subscriptions: vscode.Disposable[] = [];
-  private readonly emitter = new vscode.EventEmitter<Node | undefined>();
-  readonly onDidChangeTreeData = this.emitter.event;
+  private view?: vscode.WebviewView;
   private workspace?: PomWorkspace;
-  private pending?: Promise<PomWorkspace>;
+  private scanRequest = 0;
+  private pushRequest = 0;
 
-  constructor(private readonly tools: MavenTools, private readonly context: vscode.ExtensionContext) {
+  constructor(private readonly tools: MavenTools, private readonly context: vscode.ExtensionContext,
+    private readonly log: (text: string) => void) {
+    const rescan = () => { void this.refresh().catch(() => undefined); };
+    const pom = vscode.workspace.createFileSystemWatcher('**/pom.xml');
     this.subscriptions.push(
       vscode.commands.registerCommand(`${MAVEN_VIEW}.refresh`, () => this.refresh()),
-      vscode.workspace.createFileSystemWatcher('**/pom.xml').onDidCreate(() => this.refresh()),
-      vscode.workspace.createFileSystemWatcher('**/pom.xml').onDidChange(() => this.refresh()),
-      vscode.workspace.createFileSystemWatcher('**/pom.xml').onDidDelete(() => this.refresh()),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => this.refresh()),
+      pom.onDidCreate(rescan),
+      pom.onDidChange(rescan),
+      pom.onDidDelete(rescan),
+      vscode.workspace.onDidChangeWorkspaceFolders(rescan),
       vscode.workspace.onDidChangeConfiguration(event => {
-        if (event.affectsConfiguration('maven.excludedFolders')) this.refresh();
+        if (event.affectsConfiguration('maven.excludedFolders')) rescan();
       }),
-      tools.onDidChange(() => this.emitter.fire(undefined))
+      tools.onDidChange(() => void this.push())
     );
   }
 
+  get projectCount(): number { return this.workspace?.projects.length ?? 0; }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    this.log(`webview resolve: maven visible=${view.visible}`);
+    attachWebview(this.context, view, 'maven', data => this.receive(data));
+    view.onDidChangeVisibility(() => { if (view.visible) void this.push(); }, undefined, this.subscriptions);
+  }
+
   refresh(): Promise<PomWorkspace> {
-    this.pending = discover().then(workspace => {
+    const request = ++this.scanRequest;
+    return discover().then(async workspace => {
+      if (request !== this.scanRequest) return workspace;
       this.workspace = workspace;
-      this.emitter.fire(undefined);
+      await vscode.commands.executeCommand('setContext', MAVEN_CONTEXT_KEY, workspace.projects.length > 0);
+      void this.push();
       return workspace;
     });
-    return this.pending;
   }
 
-  private async current(): Promise<PomWorkspace> {
-    if (!this.workspace) await (this.pending ?? this.refresh());
-    return this.workspace!;
+  private async receive(data: Record<string, unknown>): Promise<void> {
+    switch (data.type) {
+      case 'ready': await this.push(); break;
+      case 'rendered': this.log(`webview rendered: maven ${JSON.stringify(data)}`); break;
+      case 'webviewError': this.log(`webview error: maven ${String(data.message)}`); break;
+      case 'command': {
+        // Only this extension's own commands are reachable from the page; they carry their own error handling.
+        const command = data.command;
+        if (typeof command !== 'string' || !command.startsWith('ideaHabits.maven.')) return;
+        const args = Array.isArray(data.args) ? data.args as unknown[] : [];
+        await vscode.commands.executeCommand(command, ...args);
+        break;
+      }
+    }
   }
 
-  /* Plugins visible to a module: its own plus those of aggregator parents inside the workspace. */
+  private async push(): Promise<void> {
+    if (!this.view) return;
+    const request = ++this.pushRequest;
+    const workspace = this.workspace;
+    const flags = { skipTests: this.tools.skipTests, offline: this.tools.offline };
+    if (!workspace) { this.post({ type: 'tree', loading: true, roots: [], ...flags }); return; }
+    const roots = await this.tree(workspace);
+    if (request === this.pushRequest) this.post({ type: 'tree', loading: false, roots, ...flags });
+  }
+
+  private post(data: unknown): void { void this.view?.webview.postMessage(data); }
+
+  // Plugins visible to a module: its own plus those of aggregator parents inside the workspace.
   private pluginsOf(project: PomProject, workspace: PomWorkspace): PomPlugin[] {
     const merged = new Map<string, PomPlugin>();
     const visit = (current: PomProject) => {
@@ -73,127 +127,80 @@ export class MavenTree implements vscode.TreeDataProvider<Node>, vscode.Disposab
     return [...merged.values()].sort((a, b) => a.artifactId.localeCompare(b.artifactId));
   }
 
-  async getChildren(node?: Node): Promise<Node[]> {
-    const workspace = await this.current();
-    if (!node) {
-      const profiles = new Map<string, { projects: string[] }>();
-      for (const project of workspace.projects) for (const profile of project.profiles) {
-        const entry = profiles.get(profile.id) || { projects: [] };
-        entry.projects.push(label(project));
-        profiles.set(profile.id, entry);
-      }
-      const nodes: Node[] = [];
-      if (profiles.size) {
-        nodes.push({ kind: 'profiles' });
-      }
-      nodes.push(...workspace.roots.map(project => ({ kind: 'project', project }) as Node));
-      return nodes;
+  private async tree(workspace: PomWorkspace): Promise<TreeNode[]> {
+    const titles = vscode.env.language.toLowerCase().startsWith('zh') ? TITLES.zh : TITLES.en;
+    const skipTests = this.tools.skipTests;
+    const projectNode = async (project: PomProject): Promise<TreeNode> => {
+      const pomPath = project.pomPath;
+      const key = `p:${pomPath}`;
+      const owner = label(project);
+      const menu = (kind: Kind, title: string, icon: Icon, children: TreeNode[]): TreeNode => ({
+        id: `${key}:${kind}`, kind, icon, label: title, tooltip: `${title} · ${owner}`, pomPath, children
+      });
+      const phaseNode = (phase: string): TreeNode => ({
+        id: `${key}:phase:${phase}`, kind: 'phase', icon: 'gear', label: phase, pomPath, phase,
+        skipped: phase === 'test' && skipTests,
+        tooltip: phase === 'test' && skipTests ? `${phase} · 当前为「跳过测试」模式（-Dmaven.test.skip=true）` : `${phase} · ${owner}`
+      });
+      const pluginNodes = this.pluginsOf(project, workspace).map((plugin): TreeNode => {
+        const goals = knownGoals(plugin);
+        const prefix = pluginPrefix(plugin);
+        return {
+          id: `${key}:plugin:${plugin.groupId}:${plugin.artifactId}`, kind: 'plugin', icon: 'plugin',
+          label: plugin.artifactId, description: plugin.version, pomPath,
+          tooltip: `${plugin.groupId}:${plugin.artifactId}${goals ? '' : '\n点击输入要执行的插件目标'}`,
+          children: goals?.map((goal): TreeNode => ({
+            id: `${key}:goal:${prefix}:${goal}`, kind: 'goal', icon: 'goal', label: goal, pomPath,
+            goal: `${prefix}:${goal}`, tooltip: `${prefix}:${goal}`
+          }))
+        };
+      });
+      const repositories = [CENTRAL, ...project.repositories].filter((repository, index, all) =>
+        all.findIndex(item => item.id === repository.id) === index).map((repository): TreeNode => ({
+        id: `${key}:repository:${repository.id}`, kind: 'repository', icon: 'cloud', label: repository.id,
+        description: repository.url, tooltip: repository.url, pomPath
+      }));
+      const modules = await Promise.all((workspace.modulesOf.get(pomPath) || []).map(module => projectNode(module)));
+      return {
+        id: key, kind: 'project', icon: 'project', label: owner, pomPath,
+        tooltip: `${project.groupId}:${project.artifactId}:${project.version || '?'}\n${pomPath}`,
+        children: [
+          menu('lifecycle', titles.lifecycle, 'folderGear', PHASES.map(phaseNode)),
+          menu('plugins', titles.plugins, 'folderGear', pluginNodes),
+          menu('repositories', titles.repositories, 'folderMaven', repositories),
+          ...modules
+        ]
+      };
+    };
+    // IDEA's "Profiles" node: every profile of every POM, checked ones go to every run as -P.
+    const aggregated = new Map<string, { projects: string[]; activeByDefault: boolean }>();
+    for (const project of workspace.projects) for (const profile of project.profiles) {
+      const entry = aggregated.get(profile.id) || { projects: [], activeByDefault: false };
+      entry.projects.push(label(project));
+      entry.activeByDefault = entry.activeByDefault || profile.activeByDefault;
+      aggregated.set(profile.id, entry);
     }
-    switch (node.kind) {
-      case 'profiles': {
-        const aggregated = new Map<string, { projects: string[]; activeByDefault: boolean }>();
-        for (const project of workspace.projects) for (const profile of project.profiles) {
-          const entry = aggregated.get(profile.id) || { projects: [], activeByDefault: false };
-          entry.projects.push(label(project));
-          entry.activeByDefault = entry.activeByDefault || profile.activeByDefault;
-          aggregated.set(profile.id, entry);
-        }
-        const nodes: Node[] = [];
-        for (const [id, entry] of [...aggregated].sort((a, b) => a[0].localeCompare(b[0]))) {
-          nodes.push({ kind: 'profile', id, active: await this.tools.profileActive(id, entry.activeByDefault), projects: entry.projects });
-        }
-        return nodes;
+    const nodes: TreeNode[] = [];
+    if (aggregated.size) {
+      const profiles: TreeNode[] = [];
+      for (const [id, entry] of [...aggregated].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const checked = await this.tools.profileActive(id, entry.activeByDefault);
+        profiles.push({
+          id: `profile:${id}`, kind: 'profile', icon: 'gear', label: id, profile: id, checked,
+          description: `(${entry.projects.join(', ')})`,
+          tooltip: `${checked ? '已启用' : '未启用'} · 来自 ${entry.projects.join('、')} · 点击切换`
+        });
       }
-      case 'project':
-        return [
-          { kind: 'menu', title: 'Lifecycle', project: node.project },
-          { kind: 'menu', title: 'Plugins', project: node.project },
-          { kind: 'menu', title: 'Repositories', project: node.project },
-          ...(workspace.modulesOf.get(node.project.pomPath) || []).map(project => ({ kind: 'project', project }) as Node)
-        ];
-      case 'menu':
-        if (node.title === 'Lifecycle') return PHASES.map(phase => ({ kind: 'phase', project: node.project, phase }));
-        if (node.title === 'Plugins') return this.pluginsOf(node.project, workspace).map(plugin => ({ kind: 'plugin', project: node.project, plugin }));
-        return [CENTRAL, ...node.project.repositories].filter((repository, index, all) =>
-          all.findIndex(item => item.id === repository.id) === index).map(repository => ({ kind: 'repository', repository }));
-      case 'plugin': {
-        const goals = knownGoals(node.plugin);
-        return goals ? goals.map(goal => ({ kind: 'goal', project: node.project, plugin: node.plugin, goal })) : [];
-      }
-      default:
-        return [];
+      nodes.push({
+        id: 'profiles', kind: 'profiles', icon: 'folderMaven', label: titles.profiles, children: profiles,
+        tooltip: '来自各 pom.xml 的 Profile；勾选启用 / 取消停用（写入 -P）'
+      });
     }
-  }
-
-  async getTreeItem(node: Node): Promise<vscode.TreeItem> {
-    const pomPath = (project: PomProject) => ({ pomPath: project.pomPath });
-    switch (node.kind) {
-      case 'profiles': {
-        const item = new vscode.TreeItem('Profiles', vscode.TreeItemCollapsibleState.Collapsed);
-        item.iconPath = icon(this.context, 'maven-folder-m.svg', 'maven-folder-m-light.svg');
-        item.tooltip = '来自各 pom.xml 的 Profile；点击切换启用 / 停用（写入 -P）';
-        return item;
-      }
-      case 'profile': {
-        const item = new vscode.TreeItem(`${node.active ? '$(check)' : '$(circle-outline)'} ${node.id}`, vscode.TreeItemCollapsibleState.None);
-        item.description = `(${node.projects.join(', ')})`;
-        item.tooltip = `${node.active ? '已启用' : '未启用'} · 来自 ${node.projects.join('、')} · 点击切换`;
-        item.command = { command: 'ideaHabits.maven.toggleProfile', title: '切换 Profile', arguments: [{ id: node.id }] };
-        return item;
-      }
-      case 'project': {
-        const item = new vscode.TreeItem(label(node.project), vscode.TreeItemCollapsibleState.Collapsed);
-        item.iconPath = icon(this.context, 'maven-project.svg', 'maven-project-light.svg');
-        item.tooltip = `${node.project.groupId}:${node.project.artifactId}:${node.project.version || '?'}\n${node.project.pomPath}`;
-        item.contextValue = 'ideaHabitsMavenProject';
-        return item;
-      }
-      case 'menu': {
-        /* IDEA: Lifecycle / Plugins carry a gear badge, Repositories the Maven badge. */
-        const item = new vscode.TreeItem(node.title, vscode.TreeItemCollapsibleState.Collapsed);
-        item.iconPath = node.title === 'Repositories' ? icon(this.context, 'maven-folder-m.svg', 'maven-folder-m-light.svg') :
-          icon(this.context, 'maven-folder-gear.svg', 'maven-folder-gear-light.svg');
-        return item;
-      }
-      case 'phase': {
-        const item = new vscode.TreeItem(node.phase, vscode.TreeItemCollapsibleState.None);
-        item.iconPath = theme('gear');
-        const skipped = node.phase === 'test' && this.tools.skipTests;
-        item.description = skipped ? '已跳过测试' : '';
-        item.tooltip = skipped ? `${node.phase} · 当前为「跳过测试」模式（-Dmaven.test.skip=true）` : node.phase;
-        item.command = { command: `maven.goal.${node.phase}`, title: node.phase, arguments: [pomPath(node.project)] };
-        return item;
-      }
-      case 'plugin': {
-        const item = new vscode.TreeItem(node.plugin.artifactId, vscode.TreeItemCollapsibleState.Collapsed);
-        item.iconPath = theme('extensions');
-        item.description = node.plugin.version;
-        item.tooltip = `${node.plugin.groupId}:${node.plugin.artifactId}${knownGoals(node.plugin) ? '' : '\n点击「运行目标…」输入要执行的插件目标'}`;
-        if (!knownGoals(node.plugin)) {
-          item.collapsibleState = vscode.TreeItemCollapsibleState.None;
-          item.command = { command: 'maven.goal.custom', title: '运行目标', arguments: [node.project.pomPath] };
-        }
-        return item;
-      }
-      case 'goal': {
-        const item = new vscode.TreeItem(node.goal, vscode.TreeItemCollapsibleState.None);
-        item.iconPath = theme('symbol-method');
-        item.tooltip = `${pluginPrefix(node.plugin)}:${node.goal}`;
-        item.command = { command: 'maven.goal.custom', title: node.goal, arguments: [node.project.pomPath, `${pluginPrefix(node.plugin)}:${node.goal}`] };
-        return item;
-      }
-      case 'repository': {
-        const item = new vscode.TreeItem(node.repository.id, vscode.TreeItemCollapsibleState.None);
-        item.iconPath = theme('cloud');
-        item.description = node.repository.url;
-        item.tooltip = node.repository.url;
-        return item;
-      }
-    }
+    nodes.push(...await Promise.all(workspace.roots.map(project => projectNode(project))));
+    return nodes;
   }
 
   dispose(): void {
     for (const subscription of this.subscriptions) subscription.dispose();
-    this.emitter.dispose();
   }
 }

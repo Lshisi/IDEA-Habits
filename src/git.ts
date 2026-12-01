@@ -1,14 +1,38 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, NativeRepository, RepoState } from './types';
+import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, NativeRepository, RepoState, StashEntry, UpdateMode } from './types';
 
 export const ALL_BRANCHES = '*';
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+/* NUL-separated pathspec list consumed through --pathspec-from-file, immune to command-line length limits. */
+export const nul = (paths: string[]): string => paths.join('\0') + '\0';
+
+/* What "put these files back" means per file: HEAD version, removal of a file new to Git, or deletion of an untracked one. */
+export interface RevertPlan { head: string[]; staged: string[]; untracked: string[] }
+
+export function revertPlan(changes: Change[]): RevertPlan {
+  const plan: RevertPlan = { head: [], staged: [], untracked: [] };
+  for (const change of changes) {
+    if (change.untracked) { plan.untracked.push(change.path); continue; }
+    if (change.status === 'R' || change.status === 'C') {
+      if (change.oldPath) plan.head.push(change.oldPath);
+      plan.staged.push(change.path);
+      continue;
+    }
+    /* Staged additions, and conflict states where the file does not exist in HEAD, disappear on rollback. */
+    if (change.index === 'A' || (change.conflict && change.working === 'A')) plan.staged.push(change.path);
+    else plan.head.push(change.path);
+  }
+  return plan;
+}
 
 export class GitClient {
-  constructor(readonly api: GitApi, private readonly output: vscode.OutputChannel) {}
+  constructor(readonly api: GitApi, readonly output: vscode.OutputChannel) {}
 
-  async run(repo: NativeRepository, args: string[], input?: string, readOnly = true): Promise<string> {
+  private exec(repo: NativeRepository, args: string[], input: string | Buffer | undefined, readOnly: boolean,
+    env: NodeJS.ProcessEnv = {}, okCodes: number[] = []): Promise<Buffer> {
     const start = Date.now();
     return new Promise((resolve, reject) => {
       const child = spawn(this.api.git.path, ['--literal-pathspecs', ...args], {
@@ -18,7 +42,8 @@ export class GitClient {
         env: {
           ...process.env,
           ...(readOnly ? { GIT_OPTIONAL_LOCKS: '0' } : {}),
-          GIT_TERMINAL_PROMPT: '0'
+          GIT_TERMINAL_PROMPT: '0',
+          ...env
         }
       });
       const stdout: Buffer[] = [];
@@ -38,37 +63,31 @@ export class GitClient {
       child.on('close', (code) => {
         this.output.appendLine(`${path.basename(repo.rootUri.fsPath)} · git ${args[0]} · ${Date.now() - start} ms · ${code}`);
         if (oversized) return reject(new Error('Git 输出超过 32 MiB，请缩小查询范围。'));
-        if (code !== 0) {
+        if (code === null || (code !== 0 && !okCodes.includes(code))) {
           const message = Buffer.concat(stderr).toString('utf8').trim();
           return reject(new Error(redact(message || `git ${args[0]} 退出码 ${code}`)));
         }
-        resolve(Buffer.concat(stdout).toString('utf8'));
+        resolve(Buffer.concat(stdout));
       });
       child.stdin.end(input);
     });
   }
 
+  /* okCodes: exit codes besides 0 that mean success (git diff --no-index / cat-file -e answer 1). */
+  async run(repo: NativeRepository, args: string[], input?: string, readOnly = true, env?: NodeJS.ProcessEnv,
+    okCodes: number[] = []): Promise<string> {
+    return (await this.exec(repo, args, input, readOnly, env, okCodes)).toString('utf8');
+  }
+
+  /* Raw bytes, for patch files whose contents must survive exactly. */
+  execRaw(repo: NativeRepository, args: string[], input?: string, env?: NodeJS.ProcessEnv): Promise<Buffer> {
+    return this.exec(repo, args, input, true, env);
+  }
+
   async readState(repo: NativeRepository): Promise<RepoState> {
     const id = repo.rootUri.toString();
-    const changes: Change[] = [];
     const parts = (await this.run(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).split('\0');
-    for (let i = 0; i < parts.length; i++) {
-      const record = parts[i];
-      if (!record || record.length < 4) continue;
-      const index = record[0];
-      const working = record[1];
-      const file = record.slice(3);
-      const rename = index === 'R' || working === 'R';
-      const copy = index === 'C' || working === 'C';
-      const oldPath = rename || copy ? parts[++i] : undefined;
-      const conflict = ['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(index + working);
-      const status = conflict ? 'U' : index === '?' ? '?' : rename ? 'R' : copy ? 'C' :
-        (index + working).includes('D') ? 'D' : (index + working).includes('A') ? 'A' : 'M';
-      changes.push({
-        id: JSON.stringify([id, file]), repoId: id, path: file, oldPath,
-        index, working, status, conflict, untracked: index === '?'
-      });
-    }
+    const changes = parseStatus(parts, id);
     changes.sort((a, b) => a.path.localeCompare(b.path));
     const head = repo.state.HEAD;
     return {
@@ -76,6 +95,34 @@ export class GitClient {
       branch: head?.name || (head?.commit ? `分离 HEAD · ${head.commit.slice(0, 7)}` : '尚无提交'),
       head: head?.commit, changes
     };
+  }
+
+  /* The local change of one file (IDEA's file context menu in the Explorer); undefined when it is clean. */
+  async changeAt(repo: NativeRepository, file: string): Promise<Change | undefined> {
+    return parseStatus((await this.run(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', file])).split('\0'),
+      repo.rootUri.toString())[0];
+  }
+
+  async inHead(repo: NativeRepository, file: string): Promise<boolean> {
+    try { await this.run(repo, ['cat-file', '-e', `HEAD:${file}`]); return true; }
+    catch { return false; }
+  }
+
+  /* IDEA "Create Patch from Local Changes" / "Copy as Patch to Clipboard": the files' changes against HEAD,
+   * untracked files as additions. */
+  async patch(repo: NativeRepository, changes: Change[]): Promise<string> {
+    const tracked = changes.filter(change => !change.untracked);
+    const parts: string[] = [];
+    if (tracked.length) {
+      const paths = [...new Set(tracked.flatMap(change =>
+        change.oldPath && (change.status === 'R' || change.status === 'C') ? [change.oldPath, change.path] : [change.path]))];
+      parts.push(await this.run(repo, ['diff', '--binary', 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(paths)));
+    }
+    for (const change of changes.filter(item => item.untracked)) {
+      /* --no-index answers 1 when the two files differ, i.e. exactly when there is a patch. */
+      parts.push(await this.run(repo, ['diff', '--no-index', '--binary', '--', '/dev/null', change.path], undefined, true, undefined, [1]));
+    }
+    return parts.join('');
   }
 
   async branches(repo: NativeRepository): Promise<Branch[]> {
@@ -89,13 +136,15 @@ export class GitClient {
     });
   }
 
-  async log(repo: NativeRepository, scope: string, limit: number): Promise<Commit[]> {
+  /* paths: IDEA "Show History" of one file; the log then lists only the commits touching them. */
+  async log(repo: NativeRepository, scope: string, limit: number, paths?: string[]): Promise<Commit[]> {
     if (!repo.state.HEAD?.commit) return [];
     const args = ['log', '--date-order', `--max-count=${limit}`, '--decorate=short', '-z',
       '--format=%H%x00%P%x00%an%x00%at%x00%D%x00%s'];
-    if (scope === ALL_BRANCHES) args.push('--all', '--');
-    else if (scope) args.push('--end-of-options', scope, '--');
-    else args.push('HEAD', '--');
+    const pathspec = ['--', ...(paths?.length ? paths : [])];
+    if (scope === ALL_BRANCHES) args.push('--all', ...pathspec);
+    else if (scope) args.push('--end-of-options', scope, ...pathspec);
+    else args.push('HEAD', ...pathspec);
     const chunks = (await this.run(repo, args)).split('\0');
     const commits: Commit[] = [];
     for (let i = 0; i + 5 < chunks.length; i += 6) {
@@ -129,6 +178,16 @@ export class GitClient {
     return !!(await this.run(repo, ['branch', '--list', name])).trim();
   }
 
+  async tagExists(repo: NativeRepository, name: string): Promise<boolean> {
+    return !!(await this.run(repo, ['tag', '--list', name])).trim();
+  }
+
+  /* IDEA "New Tag": annotated when a message is given, lightweight otherwise. */
+  async createTag(repo: NativeRepository, name: string, message: string): Promise<void> {
+    await this.run(repo, message ? ['tag', '-a', name, '-m', message] : ['tag', name], undefined, false);
+    await repo.status();
+  }
+
   async upstreamOf(repo: NativeRepository, branch: string): Promise<string | undefined> {
     try { return (await this.run(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${branch}@{upstream}`])).trim(); }
     catch { return undefined; }
@@ -140,6 +199,101 @@ export class GitClient {
 
   validBranchName(repo: NativeRepository, name: string): Promise<void> {
     return this.run(repo, ['check-ref-format', '--branch', name]).then(() => undefined);
+  }
+
+  /* IDEA "Rollback" and the working-tree half of "Shelve": HEAD version back, files new to Git removed, untracked files deleted. */
+  async restore(repo: NativeRepository, changes: Change[]): Promise<void> {
+    const plan = revertPlan(changes);
+    if (plan.head.length) {
+      await this.run(repo, ['checkout', 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(plan.head), false);
+    }
+    if (plan.staged.length) {
+      await this.run(repo, ['rm', '-f', '-q', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(plan.staged), false);
+    }
+    if (plan.untracked.length) {
+      await this.run(repo, ['clean', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(plan.untracked), false);
+    }
+    await repo.status();
+  }
+
+  /* IDEA "Add to VCS" (Ctrl+Alt+A): untracked files join the index. */
+  async add(repo: NativeRepository, changes: Change[]): Promise<void> {
+    const paths = changes.filter(change => change.untracked).map(change => change.path);
+    if (!paths.length) return;
+    await this.run(repo, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(paths), false);
+    await repo.status();
+  }
+
+  /* IDEA "Update Project" (Ctrl+T): fetch, then pull the current branch, optionally stashing local changes first. */
+  async update(repo: NativeRepository, mode: UpdateMode, stashLocalChanges: boolean): Promise<string> {
+    const branch = repo.state.HEAD?.name;
+    await this.run(repo, ['fetch', '--prune'], undefined, false);
+    if (mode === 'fetch') return '已获取远端引用';
+    if (!branch) return '分离 HEAD，已跳过拉取';
+    if (!await this.upstreamOf(repo, branch)) return `${branch} 没有上游分支，已跳过拉取`;
+    let stashed = false;
+    if (stashLocalChanges && (await this.readState(repo)).changes.length) {
+      await this.run(repo, ['stash', 'push', '--include-untracked', '-m', 'IDEA Habits：更新项目前贮藏的本地改动'], undefined, false);
+      stashed = true;
+    }
+    let failure: unknown;
+    let summary = '已更新';
+    try {
+      const text = await this.run(repo, mode === 'rebase' ? ['pull', '--rebase'] : ['pull', '--no-rebase', '--no-edit'], undefined, false);
+      if (/already up to date/i.test(text)) summary = '已是最新';
+    } catch (error) { failure = error; }
+    if (stashed) {
+      try { await this.run(repo, ['stash', 'pop'], undefined, false); }
+      catch (error) {
+        const note = `更新后未能自动恢复贮藏的本地改动（${errorText(error)}），请手动执行 git stash pop。`;
+        failure = failure ? new Error(`${errorText(failure)}\n${note}`) : new Error(note);
+      }
+    }
+    await repo.status();
+    if (failure) throw failure;
+    return summary;
+  }
+
+  async stashes(repo: NativeRepository): Promise<StashEntry[]> {
+    const repoId = repo.rootUri.toString();
+    const repoName = path.basename(repo.rootUri.fsPath);
+    const output = await this.run(repo, ['stash', 'list', '--format=%H%x00%gd%x00%P%x00%ct%x00%gs']);
+    return output.split('\n').filter(line => line.includes('\0')).map(line => {
+      const [hash, ref, parents, time, message] = line.split('\0');
+      return {
+        id: JSON.stringify([repoId, ref]), repoId, repoName, ref, hash, message: message ?? '',
+        time: Number(time) * 1000, untracked: parents.trim().split(/\s+/).filter(Boolean).length > 2
+      };
+    });
+  }
+
+  async stashPush(repo: NativeRepository, message: string, untracked: boolean, paths?: string[]): Promise<void> {
+    const args = ['stash', 'push', '-m', message];
+    if (untracked) args.push('--include-untracked');
+    if (paths?.length) await this.run(repo, [...args, '--pathspec-from-file=-', '--pathspec-file-nul'], nul(paths), false);
+    else await this.run(repo, args, undefined, false);
+    await repo.status();
+  }
+
+  async stashApply(repo: NativeRepository, entry: StashEntry, pop: boolean): Promise<void> {
+    try { await this.run(repo, ['stash', pop ? 'pop' : 'apply', entry.ref], undefined, false); }
+    catch (error) {
+      throw new Error(pop ? `${errorText(error)}\n贮藏 ${entry.ref} 已保留，解决冲突后可手动丢弃。` : errorText(error));
+    }
+    await repo.status();
+  }
+
+  async stashDrop(repo: NativeRepository, entry: StashEntry): Promise<void> {
+    await this.run(repo, ['stash', 'drop', entry.ref], undefined, false);
+  }
+
+  async stashFiles(repo: NativeRepository, entry: StashEntry): Promise<HistoryFile[]> {
+    const files = parseNameStatus(
+      await this.run(repo, ['diff', '--name-status', '-z', '--find-renames', `${entry.ref}^`, entry.ref, '--']), entry.id);
+    if (!entry.untracked) return files;
+    const extra = parseNameStatus(
+      await this.run(repo, ['diff-tree', '--root', '--no-commit-id', '--name-status', '-z', '-r', `${entry.ref}^3`, '--']), entry.id);
+    return [...files, ...extra.map(file => ({ ...file, untracked: true }))];
   }
 
   async commit(repo: NativeRepository, changes: Change[], message: string, amend: boolean): Promise<void> {
@@ -177,6 +331,29 @@ export class GitClient {
     }
     return vscode.Uri.file(absolute);
   }
+}
+
+/* Records of `git status --porcelain=v1 -z --untracked-files=all` as Change objects. */
+function parseStatus(parts: string[], id: string): Change[] {
+  const changes: Change[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const record = parts[i];
+    if (!record || record.length < 4) continue;
+    const index = record[0];
+    const working = record[1];
+    const file = record.slice(3);
+    const rename = index === 'R' || working === 'R';
+    const copy = index === 'C' || working === 'C';
+    const oldPath = rename || copy ? parts[++i] : undefined;
+    const conflict = ['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'].includes(index + working);
+    const status = conflict ? 'U' : index === '?' ? '?' : rename ? 'R' : copy ? 'C' :
+      (index + working).includes('D') ? 'D' : (index + working).includes('A') ? 'A' : 'M';
+    changes.push({
+      id: JSON.stringify([id, file]), repoId: id, path: file, oldPath,
+      index, working, status, conflict, untracked: index === '?'
+    });
+  }
+  return changes;
 }
 
 function parseNameStatus(raw: string, key: string): HistoryFile[] {
