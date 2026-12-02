@@ -15,49 +15,62 @@
 
   const persist = () => kit.persist({ mavenExpanded: [...expanded] });
   const run = (command, args) => send('command', { command: `ideaHabits.maven.${command}`, args });
-  const glyph = name => element('span', `codicon codicon-${name}`);
+  const actionIcon = name => element('span', `mv-glyph mv-${name}`);
   const icon = name => element('span', `mv-icon mv-icon-${name}` + (CODEICONS[name] ? ` codicon codicon-${CODEICONS[name]}` : ''));
-  const badged = (main, badge) => { const node = element('span', 'mv-badged'); node.append(glyph(main), glyph(badge)); return node; };
 
-  /* Toolbar in IDEA's order: Sync ▾ | Generate sources, Download sources | Add, Unlink | Run, Execute, Offline, Skip tests | Settings. */
+  function toolbarButton(image, title, callback) {
+    const node = button('', title, callback);
+    node.setAttribute('aria-label', title);
+    node.append(actionIcon(image));
+    return node;
+  }
+
+  function expandBranches(nodes) {
+    for (const node of nodes) {
+      if (node.children?.length) {
+        expanded.add(node.id);
+        expandBranches(node.children);
+      }
+    }
+  }
+
   function renderToolbar() {
     const bar = byId('mv-toolbar');
-    bar.replaceChildren();
-    const action = (command, title, content, className = 'tool-button') => {
-      const node = button('', title, () => run(command), className);
-      node.append(...content);
-      return node;
-    };
+    const action = (command, image, title) => toolbarButton(image, title, () => run(command));
     const separator = () => element('span', 'mv-separator');
-    /* "Sync All" is a split button: the arrow opens Sync / Reload, like IDEA's ▾. */
-    const split = element('div', 'mv-split');
-    split.append(action('syncAll', '同步所有 Maven 项目（重新扫描 pom.xml）', [glyph('sync')], 'tool-button mv-split-main'));
-    const arrow = button('', '同步 / 重新加载…', event => {
+    const arrow = toolbarButton('buttonDropTriangle', '同步 / 重新加载…', event => {
       const rect = event.currentTarget.getBoundingClientRect();
       showMenu([
-        { label: '同步所有 Maven 项目', icon: 'codicon-sync', run: () => run('syncAll') },
-        { label: '重新加载所有 Maven 项目', icon: 'codicon-sync mv-reload', run: () => run('reloadAll') }
+        { label: '同步所有 Maven 项目', icon: 'mv-glyph mv-refresh', run: () => run('syncAll') },
+        { label: '重新加载所有 Maven 项目', icon: 'mv-glyph mv-forceRefresh', run: () => run('reloadAll') }
       ], rect.left, rect.bottom + 2);
-    }, 'tool-button mv-split-arrow');
-    arrow.append(glyph('chevron-down'));
-    split.append(arrow);
-    const toggleButton = (command, image, on, label) => {
-      const node = action(command, `${label}：当前${on ? '开启，点击关闭' : '关闭，点击开启'}`, [element('span', `mv-image mv-image-${image}`)], 'tool-button mv-toggle');
-      node.classList.toggle('active', on);
-      node.setAttribute('aria-pressed', String(on));
+    });
+    arrow.classList.add('mv-sync-arrow');
+    arrow.setAttribute('aria-haspopup', 'menu');
+    const toggleButton = (command, image, pressed, label) => {
+      const node = action(command, image, `${label}：当前${pressed ? '开启，点击关闭' : '关闭，点击开启'}`);
+      node.setAttribute('aria-pressed', String(pressed));
       return node;
     };
-    bar.append(
-      split, separator(),
-      action('generateSources', '生成源代码并更新所有项目的文件夹', [badged('folder', 'sync')]),
-      action('downloadSources', '下载源代码和/或文档…', [glyph('cloud-download')]), separator(),
-      action('addProject', '添加 Maven 项目…', [glyph('add')]),
-      action('unlinkProject', '取消链接 Maven 项目…', [glyph('remove')]), separator(),
-      action('runGoal', '运行 Maven 构建…（选择项目与目标）', [glyph('play')]),
-      action('executeGoal', '执行 Maven 命令…（输入命令，或选择最近的命令）', [glyph('terminal')]),
-      toggleButton('offline', 'offline', maven.offline, '离线模式'),
-      toggleButton('skipTests', 'skip-tests', maven.skipTests, '跳过测试'), separator(),
-      action('settings', 'Maven 设置', [glyph('settings-gear')]));
+    const unlink = action('unlinkProject', 'remove', '取消链接 Maven 项目…');
+    const build = action('runGoal', 'run', '运行 Maven 构建…（选择项目与目标）');
+    const dependencies = toolbarButton('dependencyAnalyzer', '分析 Maven 依赖（查看项目依赖树）', () => {
+      const pomPath = byId('mv-tree').querySelector('.mv-row.selected')?.dataset.pomPath;
+      run('showDependencies', pomPath ? [{ pomPath }] : []);
+    });
+    const expand = toolbarButton('expandAll', '全部展开', () => { expandBranches(maven.roots); renderTree(); });
+    const collapse = toolbarButton('collapseAll', '全部折叠', () => { expanded.clear(); renderTree(); });
+    const hasProjects = maven.roots.some(root => root.kind === 'project');
+    for (const control of [unlink, build, dependencies, expand, collapse]) control.disabled = !hasProjects;
+    bar.replaceChildren(
+      action('syncAll', 'refresh', '同步所有 Maven 项目（重新扫描 pom.xml）'), arrow,
+      action('generateSources', 'updateFolders', '生成源代码并更新所有项目的文件夹'),
+      action('downloadSources', 'download', '下载源代码和/或文档…'), separator(),
+      action('addProject', 'add', '添加 Maven 项目…'), unlink, separator(),
+      build, action('executeGoal', 'runAnything', '执行 Maven 命令…（输入命令，或选择最近的命令）'),
+      toggleButton('offline', 'toggleOfflineMode', maven.offline, '离线模式'),
+      toggleButton('skipTests', 'showIgnored', maven.skipTests, '跳过测试'), separator(),
+      dependencies, separator(), expand, collapse, separator(), action('settings', 'settings', 'Maven 设置'));
   }
 
   function empty(iconName, title, hint) {
@@ -107,6 +120,7 @@
     const open = expanded.has(node.id);
     const line = element('div', `mv-row mv-${node.kind}${selected === node.id ? ' selected' : ''}`);
     line.dataset.id = node.id;
+    if (node.pomPath) line.dataset.pomPath = node.pomPath;
     line.tabIndex = 0;
     line.title = node.tooltip || node.label;
     line.setAttribute('role', 'treeitem');
@@ -121,7 +135,7 @@
     if (node.description) line.append(element('span', 'mv-description', node.description));
     if (node.kind === 'project') {
       const play = button('', '运行阶段或收藏命令…', event => { event.stopPropagation(); run('projectGoal', [{ pomPath: node.pomPath }]); }, 'mv-inline');
-      play.append(glyph('play'));
+      play.append(actionIcon('run'));
       line.append(play);
     }
     line.addEventListener('click', () => activate(node));
@@ -151,6 +165,7 @@
     persist();
     const tree = byId('mv-tree');
     const scroll = tree.scrollTop;
+    const restoreFocus = tree.contains(document.activeElement);
     tree.replaceChildren();
     if (maven.loading) tree.append(empty('refresh', '正在扫描 pom.xml…', ''));
     else if (!maven.roots.length) tree.append(empty('folder-library', '工作区里没有 Maven 项目', '点击工具栏的 + 添加 pom.xml'));
@@ -161,7 +176,7 @@
     };
     for (const root of maven.roots) walk(root, 0);
     tree.scrollTop = scroll;
-    if (focusId) {
+    if (restoreFocus && focusId) {
       const target = [...tree.querySelectorAll('.mv-row')].find(line => line.dataset.id === focusId);
       if (target) target.focus();
     }

@@ -1,20 +1,26 @@
 /* Git log (bottom panel): branch tree, commit graph and the details pane. Loaded by ui.js after common.js. */
 (() => {
   'use strict';
-  const { app, saved, persist, send, on, element, byId, button, fileIcon, statusClass, splitPath, formatDate, fullName,
-    showMenu, ready } = window.ideaKit;
+  const { app, saved, persist, send, on, element, byId, button, splitPath, formatDate, fullName,
+    ideaIcon, showMenu, ready } = window.ideaKit;
   const ALL_BRANCHES = '*';
   const GROUP_LABELS = [['local', '本地'], ['remote', '远程'], ['tag', '标签']];
   const closedFolders = new Set(saved.closedFolders || []);
   const openedGroups = new Set(saved.openedGroups || []);
-  const pendingDetail = new Map();
-  const COLUMNS_DEFAULT = { tree: 300, detail: 360 };
+  const COLUMNS_DEFAULT = { tree: null, detail: null };
   let columns = { ...COLUMNS_DEFAULT, ...(saved.columns || {}) };
   let columnsChosen = false;
   let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], busy: false };
   let compare = null;
   let activeCommit = '';
+  let detail = null;
+  let selectedFile = '';
+  let moreRequested = false;
   let selectedRef = '';
+  let logCommits = [];
+  let logGraphs = [];
+  let visibleRange = [];
+  let scrollFrame = 0;
   let author = '';
   let dateRange = 'all';
   let matchCase = false;
@@ -23,8 +29,11 @@
   const persistFolders = () => persist({ closedFolders: [...closedFolders], openedGroups: [...openedGroups], columns });
 
   function applyColumns() {
-    byId('history-content').style.setProperty('--tree', columns.tree + 'px');
-    byId('history-content').style.setProperty('--detail', columns.detail + 'px');
+    const style = byId('history-content').style;
+    for (const edge of ['tree', 'detail']) {
+      if (columns[edge] === null) style.removeProperty(`--${edge}`);
+      else style.setProperty(`--${edge}`, `${columns[edge]}px`);
+    }
   }
   /* IDEA-style splitters between the three panes; the widths are remembered by the extension host. */
   function resizer(node, edge) {
@@ -32,7 +41,7 @@
       event.preventDefault();
       node.setPointerCapture(event.pointerId);
       const start = event.clientX;
-      const before = { ...columns };
+      const before = { tree: app.querySelector('.branch-pane').offsetWidth, detail: byId('commit-detail').offsetWidth };
       document.body.classList.add('column-resizing');
       const move = current => {
         const delta = current.clientX - start;
@@ -45,7 +54,7 @@
         document.body.classList.remove('column-resizing');
         columnsChosen = true;
         persistFolders();
-        send('columns', { tree: columns.tree, detail: columns.detail });
+        send('columns', { tree: app.querySelector('.branch-pane').offsetWidth, detail: byId('commit-detail').offsetWidth });
       };
       node.addEventListener('pointermove', move);
       node.addEventListener('pointerup', finish, { once: true });
@@ -55,6 +64,14 @@
 
   function buildHistory() {
     app.innerHTML = `<main class="history-layout">
+      <div class="history-content" id="history-content">
+        <nav class="log-side-toolbar" id="log-side-toolbar" aria-label="分支操作"></nav>
+        <aside class="branch-pane">
+          <label class="search-box branch-search"><span class="codicon codicon-search search-mark"></span><input id="branch-filter" placeholder="分支或标签" aria-label="筛选分支或标签" spellcheck="false"></label>
+          <div id="branch-tree" class="branch-tree"></div>
+        </aside>
+        <div class="col-resizer" data-edge="tree" title="拖动调整分支树宽度"></div>
+        <section class="log-section">
       <header class="history-toolbar">
         <label class="search-box" title="按提交说明、哈希、作者或分支名筛选"><span class="codicon codicon-search search-mark"></span><input id="log-search" placeholder="文本或哈希" aria-label="筛选提交" spellcheck="false"></label>
         <button id="case-toggle" class="tool-button case-toggle" title="区分大小写" aria-pressed="false">Cc</button>
@@ -68,19 +85,15 @@
         <label class="flat-select" id="repository-select" title="只看某个仓库"><select id="repository-filter" aria-label="选择仓库"></select></label>
         <span class="toolbar-spacer"></span>
         <span id="log-count" class="muted"></span>
-        <button id="log-refresh" class="tool-button" title="刷新日志"><span class="codicon codicon-refresh"></span></button>
+        <button id="log-refresh" class="tool-button" title="刷新日志" aria-label="刷新日志"><span class="idea-icon ij-refresh"></span></button>
       </header>
-      <div class="history-content" id="history-content">
-        <nav class="log-side-toolbar" id="log-side-toolbar" aria-label="分支操作"></nav>
-        <aside class="branch-pane">
-          <label class="search-box branch-search"><span class="codicon codicon-search search-mark"></span><input id="branch-filter" placeholder="分支或标签" aria-label="筛选分支或标签" spellcheck="false"></label>
-          <div id="branch-tree" class="branch-tree"></div>
-        </aside>
-        <div class="col-resizer" data-edge="tree" title="拖动调整分支树宽度"></div>
-        <section class="log-section">
           <div class="log-table-scroll" id="log-scroll">
-            <table class="log-table"><thead><tr><th class="graph-heading"></th><th></th><th class="author-heading"></th><th class="date-heading"></th></tr></thead><tbody id="log-rows"></tbody></table>
+            <div class="log-table-frame">
+            <table class="log-table" aria-label="提交历史"><colgroup><col class="repo-col"><col class="author-col"><col><col class="date-col"></colgroup><tbody id="log-rows"></tbody></table>
+            <svg id="log-graph" width="0" height="0" aria-hidden="true"></svg>
+            </div>
             <div id="log-empty" class="log-empty">正在读取提交历史…</div>
+            <button id="log-more" class="log-more" hidden>加载更多提交</button>
           </div>
         </section>
         <div class="col-resizer" data-edge="detail" title="拖动调整改动列表宽度"></div>
@@ -100,6 +113,7 @@
     byId('date-filter').addEventListener('change', event => { dateRange = event.target.value; renderLog(); });
     byId('log-search').addEventListener('input', () => renderLog());
     byId('log-refresh').addEventListener('click', () => send('refresh'));
+    byId('log-more').addEventListener('click', loadMore);
     byId('branch-chip').addEventListener('click', event => {
       if (event.target.closest('.chip-close')) send('historyScope', { repoId: history.repoId, ref: '' });
       else send('pickBranch');
@@ -108,13 +122,20 @@
     byId('file-chip').addEventListener('click', () => send('historyScope', { repoId: history.repoId, ref: history.ref, path: '' }));
     byId('log-scroll').addEventListener('scroll', event => {
       const node = event.target;
-      if (history.busy || !history.commits.length) return;
-      if (node.scrollTop + node.clientHeight >= node.scrollHeight - 40) send('loadMore');
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; paintRows(); });
+      if (node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 24) loadMore();
     });
+    new ResizeObserver(() => paintRows(true)).observe(byId('log-scroll'));
     applyColumns();
     for (const node of document.querySelectorAll('.col-resizer')) resizer(node, node.dataset.edge);
     buildSideToolbar();
     renderDetail();
+  }
+
+  function loadMore() {
+    if (!history.hasMore || history.busy || moreRequested) return;
+    moreRequested = true;
+    send('loadMore');
   }
 
   /* IDEA's vertical toolbar on the left of the log: acts on the branch selected in the tree. */
@@ -145,14 +166,16 @@
   }
 
   function setAllFolders(collapse) {
-    const walk = node => {
+    const walk = (node, prefix) => {
       for (const [name, folder] of node.folders) {
-        if (collapse) closedFolders.add(name); else closedFolders.delete(name);
-        walk(folder);
+        const key = `${prefix}/${name}`;
+        if (collapse) { closedFolders.add(key); openedGroups.delete(key); }
+        else { closedFolders.delete(key); openedGroups.add(key); }
+        walk(folder, key);
       }
     };
     for (const [kind, label] of GROUP_LABELS) {
-      walk(folderTree(aggregateBranches(kind)));
+      walk(folderTree(aggregateBranches(kind)), kind);
       if (collapse) { closedFolders.add(label); openedGroups.delete(label); }
       else { closedFolders.delete(label); openedGroups.add(label); }
     }
@@ -163,6 +186,7 @@
   function scopeTitle() {
     if (history.ref === ALL_BRANCHES) return '所有分支';
     if (history.ref) return history.ref.replace(/^refs\/(heads|remotes|tags)\//, '');
+    if (history.repoId) return history.repos.find(repo => repo.id === history.repoId)?.branch || 'HEAD';
     const names = [...new Set(history.repos.map(repo => repo.branch))];
     if (!history.repoId && history.repos.length > 1 && names.length > 1) return 'HEAD';
     return names[0] || 'HEAD';
@@ -172,16 +196,19 @@
     const byRef = new Map();
     const query = branchQuery.toLowerCase();
     for (const branch of history.branches) {
-      if (branch.kind !== kind) continue;
+      if (branch.kind !== kind || (history.repoId && branch.repoId !== history.repoId)) continue;
       if (favoritesOnly && !isFavorite(branch)) continue;
       if (query && !branch.name.toLowerCase().includes(query)) continue;
-      const entry = byRef.get(branch.ref) || { ref: branch.ref, name: branch.name, kind, current: false, currentRepos: 0, repos: [] };
+      const entry = byRef.get(branch.ref) || { ref: branch.ref, name: branch.name, kind, currentRepos: [], repos: [], tracking: [], ahead: 0, behind: 0 };
       entry.repos.push(branch.repoName);
-      entry.current = entry.current || branch.current;
-      if (branch.current) entry.currentRepos++;
+      if (branch.current) entry.currentRepos.push(branch.repoName);
+      if (kind === 'local') {
+        entry.tracking.push(branch);
+        if (branch.upstream) { entry.ahead += branch.upstream.ahead; entry.behind += branch.upstream.behind; }
+      }
       byRef.set(branch.ref, entry);
     }
-    return [...byRef.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...byRef.values()];
   }
 
   function folderTree(entries) {
@@ -190,8 +217,10 @@
       const parts = entry.name.split('/');
       let node = root;
       for (const part of parts.slice(0, -1)) {
-        if (!node.folders.has(part)) node.folders.set(part, { name: part, folders: new Map(), leaves: [] });
+        if (!node.folders.has(part)) node.folders.set(part, { name: part, folders: new Map(), leaves: [], current: false, favorite: false });
         node = node.folders.get(part);
+        if (entry.currentRepos.length) node.current = true;
+        if (isFavorite(entry)) node.favorite = true;
       }
       node.leaves.push({ ...entry, label: parts[parts.length - 1] });
     }
@@ -199,23 +228,27 @@
   }
 
   /* IDEA keeps "Local" expanded and "Remote"/"Tags" collapsed until the user opens them. */
-  function branchGroup(title, open, content, root) {
+  function branchGroup(title, key, open, populate, root) {
     const section = element('details', 'branch-group' + (root ? ' root-group' : ''));
     section.open = open;
     const summary = element('summary', '');
-    const chevron = element('span', 'codicon codicon-chevron-right node-chevron');
-    const folder = element('span', 'codicon codicon-folder node-folder');
+    const chevron = ideaIcon('right');
+    const folder = ideaIcon('folder');
+    const content = element('div');
+    let built = false;
     summary.append(chevron);
     /* Root groups (本地 / 远程 / 标签) are plain labels in IDEA; only real folders carry a folder icon. */
     if (!root) summary.append(folder);
     summary.append(element('span', 'node-label', title));
     const sync = () => {
-      chevron.className = `codicon ${section.open ? 'codicon-chevron-down' : 'codicon-chevron-right'} node-chevron`;
-      folder.className = `codicon ${section.open ? 'codicon-folder-opened' : 'codicon-folder'} node-folder`;
+      chevron.className = `idea-icon ij-${section.open ? 'down' : 'right'}`;
+      if (section.open && !built) { populate(content); built = true; }
     };
-    section.addEventListener('toggle', () => {
-      if (section.open) { closedFolders.delete(title); openedGroups.add(title); }
-      else { closedFolders.add(title); openedGroups.delete(title); }
+    summary.addEventListener('click', event => {
+      event.preventDefault();
+      section.open = !section.open;
+      if (section.open) { closedFolders.delete(key); openedGroups.add(key); }
+      else { closedFolders.add(key); openedGroups.delete(key); }
       persistFolders();
       sync();
     });
@@ -224,22 +257,26 @@
     return section;
   }
 
-  /* IDEA: favourites first, then folders and branches interleaved in one alphabetical order. */
-  function renderLevel(node, container, depth) {
-    const byLabel = (a, b) => a.label.toLowerCase().localeCompare(b.label.toLowerCase());
-    const leaves = [...node.leaves].sort(byLabel);
-    const folders = [...node.folders.values()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  const localMaster = leaf => leaf.ref === 'refs/heads/master';
+
+  function branchRank(leaf) {
+    if (localMaster(leaf)) return 0;
+    if (leaf.currentRepos.length) return 1;
+    if (isFavorite(leaf)) return 2;
+    return 5;
+  }
+
+  function renderLevel(node, container, prefix, depth = 1) {
+    container.style.setProperty('--depth', depth);
     const merged = [
-      ...folders.map(folder => ({ folder, key: folder.name.toLowerCase() })),
-      ...leaves.filter(leaf => !isFavorite(leaf)).map(leaf => ({ leaf, key: leaf.label.toLowerCase() }))
-    ].sort((a, b) => a.key.localeCompare(b.key));
-    for (const leaf of leaves.filter(isFavorite)) renderLeaf(leaf, container, depth);
+      ...[...node.folders.values()].map(folder => ({ folder, label: folder.name, rank: folder.favorite ? 3 : 4 })),
+      ...node.leaves.map(leaf => ({ leaf, label: leaf.label, rank: branchRank(leaf) }))
+    ].sort((left, right) => left.rank - right.rank || left.label.localeCompare(right.label, undefined, { sensitivity: 'base', numeric: true }));
     for (const item of merged) {
-      if (item.leaf) { renderLeaf(item.leaf, container, depth); continue; }
-      const inner = element('div');
-      renderLevel(item.folder, inner, depth + 1);
-      const section = branchGroup(item.folder.name, !closedFolders.has(item.folder.name), inner, false);
-      section.querySelector('summary').style.paddingLeft = `${8 + depth * 12}px`;
+      if (item.leaf) { renderLeaf(item.leaf, container); continue; }
+      const key = `${prefix}/${item.folder.name}`;
+      const open = !!branchQuery || !closedFolders.has(key) && (openedGroups.has(key) || item.folder.current);
+      const section = branchGroup(item.folder.name, key, open, inner => renderLevel(item.folder, inner, key, depth + 1), false);
       container.append(section);
     }
   }
@@ -248,7 +285,7 @@
     event.preventDefault();
     event.stopPropagation();
     const act = action => () => send('branchAction', { action, ref: leaf.ref });
-    const everywhere = leaf.currentRepos === leaf.repos.length;
+    const everywhere = leaf.currentRepos.length === leaf.repos.length;
     const items = everywhere ? [] : [{ label: '检出', run: act('checkout') }];
     items.push({ label: `从 '${leaf.name}' 新建分支…`, run: act('newBranch') });
     items.push({ label: isFavorite(leaf) ? '从收藏移除' : '添加到收藏', run: () => send('toggleFavorite', { ref: leaf.ref }) });
@@ -259,8 +296,11 @@
       if (leaf.kind === 'local') items.push({ label: `将当前分支变基到 '${leaf.name}'`, run: act('rebaseCurrent') });
       items.push({ label: `将 '${leaf.name}' 合并到当前分支`, run: act('merge') });
     }
-    items.push('-', { label: '更新', run: act('update') });
-    if (leaf.kind !== 'tag') items.push({ label: '推送…', run: act('push') });
+    if (leaf.kind !== 'tag') {
+      items.push('-');
+      if (leaf.kind === 'local') items.push({ label: '更新', run: act('update'), disabled: !leaf.tracking.some(branch => branch.upstream) });
+      items.push({ label: '推送…', run: act('push') });
+    }
     if (leaf.kind === 'local') items.push({ label: '重命名…', hint: 'F2', run: act('rename') });
     if (!everywhere) items.push('-', { label: '删除', danger: true, run: act('delete') });
     showMenu(items, event.clientX, event.clientY);
@@ -268,11 +308,32 @@
 
   const isFavorite = leaf => Array.isArray(history.favorites) && history.favorites.includes(`${leaf.kind}:${leaf.name}`);
 
-  function renderLeaf(leaf, container, depth) {
+  function selectBranch(ref, node) {
+    selectedRef = ref;
+    const tree = byId('branch-tree');
+    tree.querySelector('.chosen')?.classList.remove('chosen');
+    node.classList.add('chosen');
+    for (const tool of app.querySelectorAll('.needs-selection')) tool.disabled = !ref;
+  }
+
+  function bindBranch(node, ref) {
+    node.dataset.ref = ref;
+    const activate = () => {
+      if (ref !== history.ref || history.path) send('historyScope', { repoId: history.repoId, ref });
+    };
+    node.addEventListener('dblclick', activate);
+    node.addEventListener('keydown', event => {
+      if (event.key === 'Enter') { event.preventDefault(); selectBranch(ref, node); activate(); }
+    });
+    node.classList.toggle('chosen', selectedRef === ref);
+  }
+
+  function renderLeaf(leaf, container) {
     const kindName = leaf.kind === 'tag' ? '标签' : leaf.kind === 'remote' ? '远程分支' : '分支';
     const node = button('', `${kindName} ${leaf.name}（${leaf.repos.join('、')}）`,
-      () => { selectedRef = leaf.ref; send('historyScope', { repoId: history.repoId, ref: leaf.ref }); }, 'branch-node');
-    node.addEventListener('contextmenu', event => { selectedRef = leaf.ref; branchMenu(leaf, event); });
+      () => selectBranch(leaf.ref, node), 'branch-node');
+    bindBranch(node, leaf.ref);
+    node.addEventListener('contextmenu', event => { selectBranch(leaf.ref, node); branchMenu(leaf, event); });
     node.addEventListener('keydown', event => {
       /* IDEA: select a branch, ⌘C copies its full name. */
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
@@ -283,26 +344,48 @@
     });
     node.addEventListener('copy', event => { event.clipboardData.setData('text/plain', leaf.name); event.preventDefault(); });
 
-    node.style.paddingLeft = `${8 + depth * 12}px`;
-    /* IDEA: favourite branches carry a yellow star, tags a muted tag icon, branches the git-branch icon. */
-    const icon = isFavorite(leaf) ? 'codicon-star-full favorite' : leaf.kind === 'tag' ? 'codicon-tag tag-icon' : 'codicon-git-branch';
-    node.append(element('span', `codicon branch-icon ${icon}`),
-      element('span', 'branch-label', leaf.label),
-      element('span', 'branch-repos', `(${leaf.repos.join(', ')})`));
-    if (history.ref === leaf.ref) node.classList.add('chosen');
-    if (leaf.current) node.classList.add('current');
-    if (selectedRef === leaf.ref) node.classList.add('focused');
+    if (localMaster(leaf) || leaf.currentRepos.length) {
+      const icon = ideaIcon(localMaster(leaf) ? 'mainBranch' : 'currentBranch');
+      icon.classList.add('branch-marker');
+      node.append(icon);
+    } else {
+      const icon = isFavorite(leaf) ? 'codicon-star-full favorite' : leaf.kind === 'tag' ? 'codicon-tag tag-icon' : 'codicon-git-branch';
+      node.append(icon === 'codicon-git-branch' ? ideaIcon('branch') : element('span', `codicon branch-icon ${icon}`));
+    }
+    node.append(element('span', 'branch-label', leaf.label));
+    if (!history.repoId && leaf.repos.length < history.repos.length) node.append(element('span', 'branch-repos', `(${leaf.repos.join(', ')})`));
+    if (leaf.currentRepos.length) {
+      node.classList.add('current');
+      node.title += `\n当前检出：${leaf.currentRepos.join('、')}`;
+    }
+    if (isFavorite(leaf)) node.title += '\n已收藏';
+    for (const { repoName, upstream } of leaf.tracking) {
+      if (!upstream) { node.title += `\n${repoName} · 未配置上游`; continue; }
+      const ref = upstream.ref.replace(/^refs\/(remotes|heads)\//, '');
+      const counts = [upstream.behind && `待拉取 ${upstream.behind}`, upstream.ahead && `待推送 ${upstream.ahead}`].filter(Boolean);
+      const status = upstream.gone ? '上游已删除' : counts.join('、') || '已同步';
+      node.title += `\n${repoName} · ${ref} · ${status}`;
+    }
+    if (leaf.behind || leaf.ahead) {
+      const badges = element('span', 'branch-tracking');
+      for (const [count, direction, label, arrow] of [[leaf.behind, 'incoming', '待拉取', '↙'], [leaf.ahead, 'outgoing', '待推送', '↗']]) {
+        if (!count) continue;
+        const badge = element('span', direction, `${arrow} ${count > 99 ? '99+' : count}`);
+        badge.setAttribute('aria-label', `${label} ${count} 个提交`);
+        badges.append(badge);
+      }
+      node.append(badges);
+    }
     container.append(node);
   }
 
-  function renderHistory() {
-    renderTree();
+  function renderHistory(treeChanged) {
+    renderTree(treeChanged);
     byId('history-status').textContent = '';
     renderLog();
-    renderDetail();
   }
 
-  function renderTree() {
+  function renderTree(rebuild = true) {
     const chip = byId('branch-chip');
     chip.replaceChildren(element('span', 'chip-label', `分支: ${scopeTitle()}`), element('span', 'codicon codicon-close chip-close'));
     const fileChip = byId('file-chip');
@@ -323,19 +406,20 @@
     authorSelect.value = author;
     byId('date-filter').value = dateRange;
     const tree = byId('branch-tree');
+    if (!rebuild) {
+      for (const node of tree.querySelectorAll('[data-ref]')) node.classList.toggle('chosen', node.dataset.ref === selectedRef);
+      return;
+    }
     tree.replaceChildren();
-    const head = button('', '显示各仓库当前分支的日志', () => send('historyScope', { repoId: history.repoId, ref: '' }), 'branch-node branch-head');
-    head.append(element('span', 'codicon branch-icon codicon-target'), element('span', 'branch-label', 'HEAD'),
-      element('span', 'branch-repos', '当前分支'));
-    if (!history.ref) head.classList.add('chosen');
+    const head = button('', '双击显示各仓库当前分支的日志', () => selectBranch('', head), 'branch-node branch-head');
+    head.append(element('span', 'branch-label', 'HEAD（当前分支）'));
+    bindBranch(head, '');
     if (!branchQuery && !favoritesOnly) tree.append(head);
     for (const [kind, label] of GROUP_LABELS) {
       const entries = aggregateBranches(kind);
       if (!entries.length) continue;
-      const inner = element('div');
-      renderLevel(folderTree(entries), inner, 1);
-      const open = closedFolders.has(label) ? false : openedGroups.has(label) ? true : kind === 'local';
-      tree.append(branchGroup(label, open, inner, true));
+      const open = !!branchQuery || (!closedFolders.has(label) && (openedGroups.has(label) || kind === 'local'));
+      tree.append(branchGroup(label, label, open, inner => renderLevel(folderTree(entries), inner, kind), true));
     }
     if (!tree.children.length) tree.append(element('div', 'tree-empty', '没有匹配的分支'));
     for (const node of app.querySelectorAll('.needs-selection')) node.disabled = !selectedRef;
@@ -349,40 +433,68 @@
     const commits = history.commits.filter(commit => (!needle ||
       (matchCase ? haystack(commit) : haystack(commit).toLowerCase()).includes(needle)) &&
       (!author || commit.author === author) && commit.time * 1000 >= since);
+    logCommits = commits;
+    logGraphs = window.ideaLogGraph.layout(history.commits, commits).rows;
+    visibleRange = [];
+    if (!compare && !commits.some(commit => commit.key === activeCommit)) selectCommit(commits[0]?.key || '');
+    byId('log-empty').textContent = history.busy ? '正在读取提交历史…' : commits.length ? '' :
+      query || author || dateRange !== 'all' ? '没有匹配的提交' : '当前范围没有提交';
+    byId('log-empty').hidden = !!commits.length;
+    byId('log-count').textContent = `${commits.length} 条${history.busy ? ' · 读取中…' : ''}`;
+    byId('log-more').hidden = !history.hasMore;
+    byId('log-more').disabled = history.busy || moreRequested;
+    paintRows();
+  }
+
+  function paintGraph(first) {
+    window.ideaLogGraph.draw(byId('log-graph'), logGraphs, first, byId('log-rows').querySelectorAll('.commit-subject'));
+  }
+
+  function paintRows(resized = false) {
+    const scroll = byId('log-scroll');
+    const first = Math.max(0, Math.min(logCommits.length, Math.floor(scroll.scrollTop / 22)) - 6);
+    const last = Math.min(logCommits.length, first + Math.ceil(scroll.clientHeight / 22) + 14);
+    if (visibleRange[0] === first && visibleRange[1] === last) {
+      if (resized) paintGraph(first);
+      return;
+    }
+    visibleRange = [first, last];
     const rows = byId('log-rows');
-    const scroll = byId('log-scroll').scrollTop;
-    rows.replaceChildren();
-    const graphs = graphLayout(commits);
-    document.querySelector('.graph-heading').style.width = `${Math.max(32, graphs.width * 14 + 18)}px`;
-    commits.forEach((commit, i) => {
+    const fragment = document.createDocumentFragment();
+    const spacer = count => {
+      if (!count) return;
+      const row = element('tr', 'virtual-space');
+      const cell = element('td');
+      cell.colSpan = 4;
+      cell.style.height = `${count * 22}px`;
+      row.setAttribute('aria-hidden', 'true');
+      row.append(cell); fragment.append(row);
+    };
+    spacer(first);
+    const repoColors = new Map(history.repos.map((repo, index) => [repo.id, index % 8]));
+    for (let index = first; index < last; index++) {
+      const commit = logCommits[index];
       const row = element('tr', activeCommit === commit.key ? 'selected-commit' : '');
+      if (commit.merge) row.classList.add('merge-commit');
       row.tabIndex = 0;
       row.title = `${commit.repoName}\n${commit.author} · ${fullName(commit.time)}\n${commit.hash}`;
-      const graphCell = element('td', 'graph-cell');
-      graphCell.append(graphSvg(graphs.rows[i], graphs.width));
       const messageCell = element('td', 'commit-subject');
       const subjectRow = element('div', 'subject-row');
+      subjectRow.style.setProperty('--graph-width', `${logGraphs[index].width}px`);
       const text = element('div', 'subject-line');
       text.append(element('span', 'subject-text', commit.message));
-      if (!history.repoId) text.append(element('span', 'log-repo-name', commit.repoName.replace(/^52design-/, '')));
       const refs = element('div', 'commit-refs');
-      for (const ref of commit.refs ? commit.refs.split(', ') : []) {
-        if (ref.startsWith('HEAD -> ')) {
-          refs.append(refBadge('head', 'HEAD', ref));
-          refs.append(refBadge('branch', ref.slice('HEAD -> '.length), ref));
-        } else if (ref.startsWith('tag: ')) refs.append(refBadge('tag', ref.slice(5), ref));
-        else refs.append(refBadge(ref.includes('/') ? 'remote' : 'branch', ref, ref));
-      }
+      addRefs(refs, commit.refs);
       subjectRow.append(text, refs);
       messageCell.append(subjectRow);
-      /* IDEA columns: Graph | Message (refs right-aligned) | Author | Date. */
-      row.append(graphCell, messageCell, element('td', 'author-cell', commit.author), element('td', 'date-cell', formatDate(commit.time)));
+      const repoCell = element('td', 'log-root');
+      const stripe = element('span', `color-${repoColors.get(commit.repoId) ?? 0}`);
+      stripe.title = commit.repoName;
+      repoCell.append(stripe);
+      row.append(repoCell, element('td', 'author-cell', commit.author), messageCell, element('td', 'date-cell', logDate(commit.time)));
       const select = () => {
-        activeCommit = commit.key;
-        compare = null;
+        selectCommit(commit.key);
         for (const old of rows.children) old.classList.toggle('selected-commit', old === row);
-        renderDetail();
-        send('selectCommit', { key: commit.key });
       };
       row.addEventListener('contextmenu', event => {
         event.preventDefault();
@@ -397,149 +509,133 @@
       });
       row.addEventListener('click', select);
 
-      row.addEventListener('keydown', event => { if (event.key === 'Enter') select(); });
-      rows.append(row);
-    });
-    byId('log-scroll').scrollTop = scroll;
-    byId('log-empty').textContent = history.busy ? '正在读取提交历史…' : commits.length ? '' :
-      query || author || dateRange !== 'all' ? '没有匹配的提交' : '当前范围没有提交';
-    byId('log-empty').hidden = !!commits.length;
-    byId('log-count').textContent = `${commits.length} 条${history.busy ? ' · 读取中…' : ''}`;
+      row.addEventListener('keydown', event => {
+        if (event.key === 'Enter') select();
+        const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+        if (step && logCommits[index + step]) {
+          event.preventDefault();
+          const top = (index + step) * 22;
+          if (top < scroll.scrollTop) scroll.scrollTop = top;
+          else if (top + 22 > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = top + 22 - scroll.clientHeight;
+          paintRows();
+          const next = rows.querySelector(`[data-index="${index + step}"]`);
+          next.focus({ preventScroll: true }); next.click();
+        }
+      });
+      row.dataset.index = index;
+      fragment.append(row);
+    }
+    spacer(logCommits.length - last);
+    rows.replaceChildren(fragment);
+    paintGraph(first);
+  }
+
+  function selectCommit(key) {
+    if (key === activeCommit && !compare) return;
+    activeCommit = key;
+    selectedFile = '';
+    detail = null;
+    compare = null;
+    renderDetail();
+    if (key) send('selectCommit', { key });
+  }
+
+  function logDate(seconds) {
+    const date = new Date(seconds * 1000);
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const day = date.toDateString();
+    const prefix = day === today.toDateString() ? '今天' : day === yesterday.toDateString() ? '昨天' : '';
+    return prefix ? `${prefix} ${formatDate(seconds).split(' ')[1]}` : formatDate(seconds);
+  }
+
+  function addRefs(container, decorations) {
+    const refs = decorations.split(', ').filter(Boolean).map(ref => ref.replace(/^HEAD -> |^tag: /, ''));
+    const locals = refs.filter(ref => ref.startsWith('refs/heads/')).map(ref => ref.slice(11));
+    const remotes = refs.filter(ref => ref.startsWith('refs/remotes/')).map(ref => ref.slice(13));
+    const paired = new Set();
+    for (const local of locals) {
+      const matches = remotes.filter(remote => remote.slice(remote.indexOf('/') + 1) === local);
+      matches.forEach(remote => paired.add(remote));
+      const label = [...matches.map(remote => remote.slice(0, remote.indexOf('/'))), local].join(' & ');
+      container.append(refBadge(matches.length ? 'paired' : 'branch', label, [local, ...matches].join('\n')));
+    }
+    for (const remote of remotes) if (!paired.has(remote)) container.append(refBadge('remote', remote, remote));
+    for (const ref of refs.filter(ref => ref.startsWith('refs/tags/'))) container.append(refBadge('tag', ref.slice(10), ref));
+    if (refs.includes('HEAD')) container.append(refBadge('head', 'HEAD', 'HEAD'));
   }
 
   function refBadge(kind, label, title) {
     const badge = element('span', 'ref-badge ' + kind);
     badge.title = title;
-    badge.append(element('span', `codicon ref-icon ${kind === 'tag' ? 'codicon-tag' : kind === 'head' ? 'codicon-circle-small-filled' : 'codicon-git-branch'}`), element('span', 'ref-label', label));
+    if (kind === 'paired') {
+      const back = ideaIcon('currentBranch');
+      back.classList.add('ref-icon', 'paired-tag');
+      badge.append(back);
+    }
+    const icon = ideaIcon('currentBranch');
+    icon.classList.add('ref-icon');
+    badge.append(icon, element('span', 'ref-label', label));
     return badge;
   }
 
   function renderDetail() {
     const target = byId('commit-detail');
     target.replaceChildren();
-    if (compare && !activeCommit) {
-      const header = element('div', 'detail-header');
-      header.append(element('strong', '', compare.title), element('div', 'muted', '该分支相对各仓库当前分支新增的改动'));
-      target.append(header);
-      const list = element('div', 'detail-files');
-      for (const group of compare.groups) {
-        list.append(element('div', 'detail-file-title', `${group.repoName} · ${group.base} ↔ ${group.target} · ${group.files.length} 个文件`));
-        if (!group.files.length) list.append(element('div', 'detail-empty', '没有差异'));
-        for (const file of group.files) {
-          const row = button('', file.oldPath ? `${file.oldPath} → ${file.path}` : file.path,
-            () => send('openCompareFile', { id: file.id }), 'history-file');
-          row.append(element('span', 'status-letter ' + statusClass(file.status), file.status), fileIcon(file.path),
-            element('span', 'history-file-path', file.path));
-          list.append(row);
-        }
-      }
-      target.append(list);
-      return;
-    }
     const commit = history.commits.find(item => item.key === activeCommit);
-    if (!commit) {
-      const empty = element('div', 'empty-state');
-      empty.append(element('strong', '', '选择一条提交查看改动'));
-      target.append(empty);
+    if (!compare && !commit) {
+      target.append(element('div', 'detail-loading', '选择一条提交查看改动'));
       return;
     }
-    const header = element('div', 'detail-header');
-    header.append(element('strong', '', commit.message), element('div', 'muted', `${commit.hash.slice(0, 10)} · ${commit.author}`),
-      element('div', 'muted', `${fullName(commit.time)} · ${commit.repoName}`));
-    target.append(header);
-    const detail = pendingDetail.get(commit.key);
-    if (detail) target.append(renderDetailBody(commit, detail));
-    else target.append(element('div', 'detail-loading', '正在读取提交…'));
-  }
-
-  function renderDetailBody(commit, detail) {
-    const body = element('div', 'detail-body-wrap');
-    if (detail.message !== commit.message) body.append(element('pre', 'detail-body', detail.message));
-    body.append(element('div', 'detail-file-title', `改动文件 · ${detail.files.length}`));
     const list = element('div', 'detail-files');
-    for (const file of detail.files) {
-      const row = button('', file.oldPath ? `${file.oldPath} → ${file.path}` : file.path,
-        () => send('openHistoryFile', { id: file.id }), 'history-file');
-      row.append(element('span', 'status-letter ' + statusClass(file.status), file.status), fileIcon(file.path),
-        element('span', 'history-file-path', file.path));
-      list.append(row);
-    }
-    body.append(list);
-    return body;
-  }
-
-  function graphLayout(commits) {
-    let lanes = [];
-    let width = 1;
-    const rows = [];
-    const keyFor = (repoId, hash) => JSON.stringify([repoId, hash]);
-    for (const commit of commits) {
-      const before = [...lanes];
-      let column = lanes.indexOf(commit.key);
-      const incoming = column >= 0;
-      if (column < 0) {
-        column = lanes.indexOf(null);
-        if (column < 0) column = lanes.length;
-        lanes[column] = commit.key;
-      }
-      lanes[column] = null;
-      const outgoing = [];
-      commit.parents.forEach((hash, index) => {
-        const key = keyFor(commit.repoId, hash);
-        let parentColumn = lanes.indexOf(key);
-        if (parentColumn < 0) {
-          parentColumn = index === 0 && lanes[column] === null ? column : lanes.indexOf(null);
-          if (parentColumn < 0) parentColumn = lanes.length;
-          lanes[parentColumn] = key;
-        }
-        outgoing.push(parentColumn);
-      });
-      const through = [];
-      before.forEach((key, index) => { if (key && index !== column) through.push(index); });
-      width = Math.max(width, before.length, lanes.length, column + 1);
-      rows.push({ column, incoming, outgoing, through });
-      while (lanes.length && lanes[lanes.length - 1] === null) lanes.pop();
-    }
-    return { rows, width };
-  }
-
-  function graphSvg(graph, width) {
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    const x = column => 10 + column * 14;
-    svg.setAttribute('width', String(Math.max(32, width * 14 + 12)));
-    svg.setAttribute('height', '28');
-    svg.setAttribute('aria-hidden', 'true');
-    const line = (d, color) => {
-      const path = document.createElementNS(ns, 'path');
-      path.setAttribute('d', d);
-      path.setAttribute('class', `graph-line stroke-${color % 8}`);
-      svg.append(path);
+    const toolbar = element('div', 'detail-toolbar');
+    const openFile = id => send(compare ? 'openCompareFile' : 'openHistoryFile', { id });
+    const action = (icon, title, run) => {
+      const tool = button('', title, run);
+      tool.setAttribute('aria-label', title);
+      tool.append(ideaIcon(icon));
+      toolbar.append(tool);
+      return tool;
     };
-    for (const column of graph.through) line(`M${x(column)} 0V28`, column);
-    if (graph.incoming) line(`M${x(graph.column)} 0V14`, graph.column);
-    for (const column of graph.outgoing) {
-      line(column === graph.column ? `M${x(column)} 14V28` :
-        `M${x(graph.column)} 14C${x(graph.column)} 24 ${x(column)} 19 ${x(column)} 28`, column);
+    const diff = action('diff', '显示所选文件的差异', () => openFile(selectedFile));
+    diff.disabled = !selectedFile;
+    toolbar.append(element('span', 'toolbar-spacer'));
+    const expand = action('expand', '全部展开', () => list.querySelectorAll('details').forEach(folder => { folder.open = true; }));
+    const collapse = action('collapse', '全部折叠', () => list.querySelectorAll('details').forEach(folder => { folder.open = false; }));
+    const groups = compare ? compare.groups : detail ? [{ files: detail.files }] : [];
+    for (const group of groups) {
+      if (compare) list.append(element('div', 'detail-file-title', `${group.repoName} · ${group.base} ↔ ${group.target}`));
+      list.append(window.ideaLogFiles.tree(group.files, selectedFile, id => {
+        selectedFile = id;
+        diff.disabled = false;
+        openFile(id);
+      }));
     }
-    const circle = document.createElementNS(ns, 'circle');
-    circle.setAttribute('cx', String(x(graph.column)));
-    circle.setAttribute('cy', '14');
-    circle.setAttribute('r', '3.4');
-    circle.setAttribute('class', `graph-node stroke-${graph.column % 8}`);
-    svg.append(circle);
-    return svg;
+    if (!groups.length) list.append(element('div', 'detail-loading', '正在读取提交…'));
+    expand.disabled = collapse.disabled = !list.querySelector('details');
+    const header = element('div', 'detail-header');
+    header.append(element('strong', '', compare ? compare.title : commit.message));
+    if (commit) {
+      if (detail?.message.includes('\n')) header.append(element('pre', 'detail-body', detail.message.slice(detail.message.indexOf('\n') + 1).trim()));
+      header.append(element('div', 'muted', `${commit.hash.slice(0, 8)}  ${commit.author} · ${commit.repoName}`),
+        element('div', 'muted', fullName(commit.time)));
+    }
+    target.append(toolbar, list, header);
   }
 
   on('history', message => {
-    history = { ...message, busy: false };
+    const changedScope = ['repoId', 'ref', 'path'].some(field => history[field] !== message[field]);
+    if (changedScope) { byId('log-scroll').scrollTop = 0; selectedRef = message.ref; }
+    const treeChanged = !!message.branches || message.repoId !== history.repoId;
+    history = { ...history, ...message, busy: false };
+    moreRequested = false;
     compare = null;
     if (!columnsChosen && message.columns) {
       columns = { ...COLUMNS_DEFAULT, ...message.columns };
       applyColumns();
     }
-    pendingDetail.clear();
-    renderHistory();
+    renderHistory(treeChanged);
   });
   on('favorites', message => {
     history.favorites = message.favorites;
@@ -547,22 +643,23 @@
   });
   on('compare', message => {
     compare = message;
+    selectedFile = '';
     activeCommit = '';
     for (const row of byId('log-rows').children) row.classList.remove('selected-commit');
     renderDetail();
   });
   on('detail', message => {
-    pendingDetail.set(message.detail.key, message.detail);
-    if (message.detail.key === activeCommit) renderDetail();
+    if (message.detail.key === activeCommit) { detail = message.detail; renderDetail(); }
   });
   on('historyBusy', message => {
     history.busy = message.busy;
     byId('log-refresh').disabled = message.busy;
     byId('log-count').textContent = `${history.commits.length} 条${message.busy ? ' · 读取中…' : ''}`;
-    byId('history-status').textContent = '';
-    if (message.busy) renderLog();
+    if (message.busy) byId('history-status').textContent = '';
   });
   on('historyError', message => {
+    moreRequested = false;
+    byId('log-more').disabled = false;
     byId('history-status').textContent = message.message;
     byId('log-refresh').disabled = false;
   });

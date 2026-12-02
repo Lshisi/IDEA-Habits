@@ -1,10 +1,16 @@
 import * as vscode from 'vscode';
 
+export interface ScmChange { uri: vscode.Uri; originalUri: vscode.Uri; status: number }
+
 export interface NativeRepository {
   rootUri: vscode.Uri;
   state: {
     HEAD?: { name?: string; commit?: string; upstream?: { remote: string; name: string } };
     onDidChange: vscode.Event<void>;
+    indexChanges: ScmChange[];
+    workingTreeChanges: ScmChange[];
+    mergeChanges: ScmChange[];
+    untrackedChanges: ScmChange[];
   };
   status(): Promise<void>;
   push(remoteName?: string, branchName?: string, setUpstream?: boolean): Promise<void>;
@@ -45,6 +51,7 @@ export interface Branch {
   ref: string;
   current: boolean;
   kind: 'local' | 'remote' | 'tag';
+  upstream?: { ref: string; remote: string; ahead: number; behind: number; gone: boolean };
   repoId: string;
   repoName: string;
 }
@@ -55,6 +62,7 @@ export interface Commit {
   repoName: string;
   hash: string;
   parents: string[];
+  merge: boolean;
   author: string;
   time: number;
   refs: string;
@@ -72,6 +80,7 @@ export interface HistoryFile {
 
 export interface HistoryDetail {
   key: string;
+  parent: string;
   message: string;
   files: HistoryFile[];
 }
@@ -86,6 +95,8 @@ export interface ShelvedChangeList {
   path: string;
   time: number;
   recycled: boolean;
+  binaryFiles: boolean;
+  large?: boolean;
   files: HistoryFile[];
 }
 

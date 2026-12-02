@@ -1,13 +1,10 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { GitClient, errorText } from './git';
-import { emptyUri, workingDiff } from './diff';
+import { Comparison, emptyUri, workingDiff } from './diff';
 import { GitActions } from './actions';
 import { Branch, Change, Commit, GitApi, NativeRepository } from './types';
 
-/* IDEA's Git(G) menu of a file (提交文件 … 克隆) plus the changelist actions above it. Each entry is a command
- * `ideaHabits.gitFile.<action>` for the Explorer / editor context menus and a `fileAction` message from the
- * Commit tool window; both end up in FileMenu.run. */
 export const FILE_ACTIONS = [
   'commit', 'add', 'annotate', 'diff', 'diffNewTab', 'open', 'compareRevision', 'compareBranch', 'history', 'currentRevision',
   'rollback', 'delete', 'createPatch', 'copyPatch', 'shelve', 'refresh',
@@ -19,11 +16,13 @@ export type ChangeGroup = { repo: NativeRepository; files: Change[] };
 
 /* What the file menu needs from the Commit tool window: the draft message, refreshes and the shared diff slot. */
 export interface FileMenuHooks {
+  commit(repo: NativeRepository, file: Change, message: string): Promise<void>;
   draft(): string;
   refresh(): Promise<void>;
   /* Refreshes the repositories, reloads the log and reports the outcome, like the branch menu does. */
   finish(repos: NativeRepository[], notice: string | undefined): Promise<void>;
-  openDiff(left: vscode.Uri, right: vscode.Uri, title: string): Promise<void>;
+  openDiff(comparison: Comparison, newTab?: boolean): Promise<void>;
+  rollback(groups: ChangeGroup[]): Promise<void>;
   shelve(groups: ChangeGroup[]): Promise<void>;
   showStashTab(): Promise<void>;
   showFileHistory(repo: NativeRepository, file: string): Promise<void>;
@@ -112,9 +111,7 @@ export class FileMenu {
   private async diff(repo: NativeRepository, change: Change | undefined, action: 'diff' | 'diffNewTab', label: string): Promise<void> {
     if (!change) { await info(`${label} 没有本地改动。`); return; }
     if (change.conflict) { await vscode.commands.executeCommand('vscode.open', this.git.fileUri(repo, change.path), { preview: true }); return; }
-    const { left, right, title } = workingDiff(this.api, this.git, repo, change);
-    if (action === 'diff') await this.hooks.openDiff(left, right, title);
-    else await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: false });
+    await this.hooks.openDiff(workingDiff(this.api, this.git, repo, change), action === 'diffNewTab');
   }
 
   /* IDEA "Compare with Revision" / "Compare with Branch or Tag": the picked version against the working file. */
@@ -140,8 +137,8 @@ export class FileMenu {
     if (!revision) return;
     const uri = this.git.fileUri(repo, file);
     const short = kind === 'revision' ? revision.slice(0, 7) : revision.replace(/^refs\/(heads|remotes|tags)\//, '');
-    await this.hooks.openDiff(this.api.toGitUri(uri, revision), await exists(uri) ? uri : emptyUri(file),
-      `${label} · ${short} ↔ 当前文件`);
+    await this.hooks.openDiff({ left: this.api.toGitUri(uri, revision), right: await exists(uri) ? uri : emptyUri(file),
+      source: uri, title: `${label} · ${short} ↔ 当前文件` });
   }
 
   /* IDEA "Commit File": the commit dialog for this file alone. */
@@ -154,7 +151,7 @@ export class FileMenu {
     });
     if (message === undefined) return;
     if (!message.trim()) { await vscode.window.showWarningMessage('请填写提交说明。'); return; }
-    await this.git.commit(repo, [change], message.trim(), false);
+    await this.hooks.commit(repo, change, message.trim());
     await this.hooks.finish([repo], `已提交 ${label}`);
   }
 
@@ -170,13 +167,7 @@ export class FileMenu {
   private async rollback(repo: NativeRepository, change: Change | undefined, label: string): Promise<void> {
     if (!change) { await info(`${label} 没有本地改动。`); return; }
     if (change.conflict) { await info(`${label} 有未解决的冲突，请在编辑器中解决。`); return; }
-    const confirmed = await vscode.window.showWarningMessage(`回滚 ${label} 的改动？`, {
-      modal: true, detail: `${name(repo)}${change.untracked ? '\n这是一个未版本控制的文件，将被删除。' : ''}\n此操作无法撤销。`
-    }, '回滚');
-    if (confirmed !== '回滚') return;
-    await this.git.restore(repo, [change]);
-    await this.hooks.refresh();
-    await info(`已回滚 ${label}`);
+    await this.hooks.rollback([{ repo, files: [change] }]);
   }
 
   /* IDEA "Delete": the file leaves the working tree; a tracked one then shows as deleted until the next commit. */
@@ -219,10 +210,11 @@ export class FileMenu {
   private async stash(repo: NativeRepository, change: Change | undefined): Promise<void> {
     if (!change) { await info('这个文件没有本地改动。'); return; }
     const message = await vscode.window.showInputBox({
-      title: `隐藏更改 · ${name(repo)}`, prompt: change.path, value: `WIP on ${repo.state.HEAD?.name ?? 'HEAD'}`,
+      title: `隐藏更改 · ${name(repo)}`, prompt: `贮藏整个文件 ${change.path}`, value: `WIP on ${repo.state.HEAD?.name ?? 'HEAD'}`,
       placeHolder: '贮藏说明', ignoreFocusOut: true
     });
     if (message === undefined) return;
+    await this.git.saveChanges(repo, [change]);
     await this.git.stashPush(repo, message.trim(), change.untracked, [change.path]);
     await this.hooks.refresh();
     await info(`已贮藏 ${path.basename(change.path)} 的更改`);

@@ -27,6 +27,22 @@ input[type=checkbox]:indeterminate::after { content: ''; position: absolute; lef
 .muted { color: var(--muted); font-size: 12px; }
 .tool-button { background: transparent; border-radius: 4px; height: 25px; min-width: 25px; padding: 1px 6px; font-size: 17px; display: inline-flex; align-items: center; justify-content: center; }
 .tool-button .codicon { font-size: 15px; }
+.idea-icon { width: 16px; height: 16px; flex: 0 0 auto; }
+.idea-icon[class*="ij-"] { display: inline-block; background: var(--ij-dark) center / contain no-repeat; }
+body:is(.vscode-light, .vscode-high-contrast-light) .idea-icon[class*="ij-"] { background-image: var(--ij-light); }
+.ij-refresh { --ij-light: url('maven-toolbar/refresh.svg'); --ij-dark: url('maven-toolbar/refresh_dark.svg'); }
+.ij-expand { --ij-light: url('maven-toolbar/expandAll.svg'); --ij-dark: url('maven-toolbar/expandAll_dark.svg'); }
+.ij-collapse { --ij-light: url('maven-toolbar/collapseAll.svg'); --ij-dark: url('maven-toolbar/collapseAll_dark.svg'); }
+.ij-rollback { --ij-light: url('git-icons/revert.svg'); --ij-dark: url('git-icons/revert_dark.svg'); }
+.ij-shelve { --ij-light: url('git-icons/shelve.svg'); --ij-dark: url('git-icons/shelve_dark.svg'); }
+.ij-unshelve { --ij-light: url('git-icons/unshelve.svg'); --ij-dark: url('git-icons/unshelve_dark.svg'); }
+.ij-options { --ij-light: url('git-icons/show.svg'); --ij-dark: url('git-icons/show_dark.svg'); }
+.ij-diff { --ij-light: url('git-icons/diff.svg'); --ij-dark: url('git-icons/diff_dark.svg'); }
+.ij-folder { --ij-light: url('git-icons/folder.svg'); --ij-dark: url('git-icons/folder_dark.svg'); }
+.ij-branch { --ij-light: url('git-icons/vcs.svg'); --ij-dark: url('git-icons/vcs_dark.svg'); }
+.ij-java { --ij-light: url('git-icons/class.svg'); --ij-dark: url('git-icons/class_dark.svg'); }
+.ij-down { --ij-light: url('git-icons/chevronDown.svg'); --ij-dark: url('git-icons/chevronDown_dark.svg'); }
+.ij-right { --ij-light: url('git-icons/chevronRight.svg'); --ij-dark: url('git-icons/chevronRight_dark.svg'); }
 .tool-button:hover:not(:disabled), .disclosure:hover { background: var(--hover); }
 .tool-button.checked { color: var(--vscode-textLink-foreground, #548af7); }
 .toolbar { display: flex; align-items: center; gap: 3px; padding: 4px 8px; min-height: 30px; }

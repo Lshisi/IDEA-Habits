@@ -2,7 +2,7 @@
   "name": "idea-habits",
   "displayName": "IDEA Habits",
   "description": "Keep your IntelliJ IDEA habits in VS Code: Commit tool window with changelists, Git Log with branch tree and graph, Maven tool window, IDEA-style layout and project switching.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "lshisi",
   "license": "MIT",
   "engines": {
@@ -53,7 +53,7 @@
     }
   },
   "scripts": {
-    "compile": "tsc -p .",
+    "compile": "tsc --noEmit -p . && node scripts/build-diff.mjs",
     "package": "npm run compile && vsce package --no-dependencies --allow-missing-repository"
   },
   "devDependencies": {
@@ -61,7 +61,12 @@
     "@types/vscode": "^1.100.0",
     "@vscode/codicons": "^0.0.46-24",
     "@vscode/vsce": "^3.6.2",
-    "typescript": "^5.9.3"
+    "diff": "^8.0.4",
+    "esbuild": "^0.27.7",
+    "jsonc-parser": "^3.3.1",
+    "typescript": "^5.9.3",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.0"
   },
   "contributes": {
     "commands": [
@@ -74,6 +79,11 @@
         "command": "ideaHabits.log",
         "title": "打开 / 收起底部 Git 日志",
         "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.diff.goToSource",
+        "title": "从差异跳转到源文件",
+        "category": "Git"
       },
       {
         "command": "ideaHabits.refresh",
@@ -177,6 +187,15 @@
         "icon": "$(cloud-download)"
       },
       {
+        "command": "ideaHabits.maven.showDependencies",
+        "title": "查看 Maven 项目依赖树…",
+        "category": "IDEA Habits · Maven",
+        "icon": {
+          "light": "media/maven-toolbar/dependencyAnalyzer.svg",
+          "dark": "media/maven-toolbar/dependencyAnalyzer_dark.svg"
+        }
+      },
+      {
         "command": "ideaHabits.maven.history",
         "title": "最近的 Maven 命令…",
         "category": "IDEA Habits · Maven",
@@ -258,147 +277,147 @@
       {
         "command": "ideaHabits.gitFile.commit",
         "title": "提交文件…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.add",
         "title": "添加",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.annotate",
         "title": "使用 Git 追溯注解",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.diff",
         "title": "显示差异",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.diffNewTab",
         "title": "在新标签页中显示差异",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.open",
         "title": "跳转到源",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.compareRevision",
         "title": "与修订比较…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.compareBranch",
         "title": "与分支或标签比较…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.history",
         "title": "显示历史记录",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.currentRevision",
         "title": "显示当前修订",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.rollback",
         "title": "回滚…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.delete",
         "title": "删除…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.createPatch",
         "title": "从本地更改创建补丁…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.copyPatch",
         "title": "作为补丁复制到剪贴板",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.shelve",
         "title": "搁置更改…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.refresh",
         "title": "刷新",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.push",
         "title": "推送…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.pull",
         "title": "拉取…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.fetch",
         "title": "提取",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.merge",
         "title": "合并…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.rebase",
         "title": "变基…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.branches",
         "title": "分支…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.newBranch",
         "title": "新建分支…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.newTag",
         "title": "新建标记…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.resetHead",
         "title": "重置 HEAD…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.stash",
         "title": "隐藏更改…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.unstash",
         "title": "取消隐藏更改…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.remotes",
         "title": "管理远程…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       },
       {
         "command": "ideaHabits.gitFile.clone",
         "title": "克隆…",
-        "category": "Git (IDEA)"
+        "category": "Git"
       }
     ],
     "viewsContainers": {
@@ -445,6 +464,68 @@
       ]
     },
     "menus": {
+      "webview/context": [
+        {
+          "command": "ideaHabits.gitFile.commit",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !conflict",
+          "group": "1_commit"
+        },
+        {
+          "command": "ideaHabits.gitFile.rollback",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !conflict",
+          "group": "2_change@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.diff",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "group": "2_change@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.diffNewTab",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "group": "2_change@3"
+        },
+        {
+          "command": "ideaHabits.gitFile.open",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "group": "2_change@4"
+        },
+        {
+          "command": "ideaHabits.gitFile.delete",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !deleted",
+          "group": "3_file@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.add",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && untracked",
+          "group": "3_file@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.createPatch",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "group": "4_patch@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.copyPatch",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "group": "4_patch@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.shelve",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !conflict",
+          "group": "4_patch@3"
+        },
+        {
+          "command": "ideaHabits.gitFile.refresh",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "group": "5_refresh"
+        },
+        {
+          "submenu": "ideaHabits.gitFileMenu",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "group": "6_git"
+        }
+      ],
       "explorer/context": [
         {
           "submenu": "ideaHabits.gitFileMenu",
@@ -465,30 +546,109 @@
         }
       ],
       "ideaHabits.gitFileMenu": [
-        { "command": "ideaHabits.gitFile.commit", "group": "1_commit@1" },
-        { "command": "ideaHabits.gitFile.add", "group": "2_add@1" },
-        { "command": "ideaHabits.gitFile.annotate", "group": "3_file@1" },
-        { "command": "ideaHabits.gitFile.diff", "group": "3_file@2" },
-        { "command": "ideaHabits.gitFile.compareRevision", "group": "3_file@3" },
-        { "command": "ideaHabits.gitFile.compareBranch", "group": "3_file@4" },
-        { "command": "ideaHabits.gitFile.history", "group": "3_file@5" },
-        { "command": "ideaHabits.gitFile.currentRevision", "group": "3_file@6" },
-        { "command": "ideaHabits.gitFile.rollback", "group": "3_file@7" },
-        { "command": "ideaHabits.gitFile.push", "group": "4_remote@1" },
-        { "command": "ideaHabits.gitFile.pull", "group": "4_remote@2" },
-        { "command": "ideaHabits.gitFile.fetch", "group": "4_remote@3" },
-        { "command": "ideaHabits.gitFile.merge", "group": "5_branch@1" },
-        { "command": "ideaHabits.gitFile.rebase", "group": "5_branch@2" },
-        { "command": "ideaHabits.gitFile.branches", "group": "6_ref@1" },
-        { "command": "ideaHabits.gitFile.newBranch", "group": "6_ref@2" },
-        { "command": "ideaHabits.gitFile.newTag", "group": "6_ref@3" },
-        { "command": "ideaHabits.gitFile.resetHead", "group": "6_ref@4" },
-        { "command": "ideaHabits.gitFile.stash", "group": "7_stash@1" },
-        { "command": "ideaHabits.gitFile.unstash", "group": "7_stash@2" },
-        { "command": "ideaHabits.gitFile.remotes", "group": "8_repo@1" },
-        { "command": "ideaHabits.gitFile.clone", "group": "8_repo@2" }
+        {
+          "command": "ideaHabits.gitFile.commit",
+          "when": "webviewSection != commitFile",
+          "group": "1_commit@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.add",
+          "when": "webviewSection != commitFile",
+          "group": "2_add@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.annotate",
+          "when": "webviewSection != commitFile || !untracked",
+          "group": "3_file@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.diff",
+          "when": "webviewSection != commitFile",
+          "group": "3_file@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.compareRevision",
+          "when": "webviewSection != commitFile || !untracked",
+          "group": "3_file@3"
+        },
+        {
+          "command": "ideaHabits.gitFile.compareBranch",
+          "when": "webviewSection != commitFile || !untracked",
+          "group": "3_file@4"
+        },
+        {
+          "command": "ideaHabits.gitFile.history",
+          "when": "webviewSection != commitFile || !untracked",
+          "group": "3_file@5"
+        },
+        {
+          "command": "ideaHabits.gitFile.currentRevision",
+          "when": "webviewSection != commitFile || !untracked",
+          "group": "3_file@6"
+        },
+        {
+          "command": "ideaHabits.gitFile.rollback",
+          "when": "webviewSection != commitFile",
+          "group": "3_file@7"
+        },
+        {
+          "command": "ideaHabits.gitFile.push",
+          "group": "4_remote@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.pull",
+          "group": "4_remote@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.fetch",
+          "group": "4_remote@3"
+        },
+        {
+          "command": "ideaHabits.gitFile.merge",
+          "group": "5_branch@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.rebase",
+          "group": "5_branch@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.branches",
+          "group": "6_ref@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.newBranch",
+          "group": "6_ref@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.newTag",
+          "group": "6_ref@3"
+        },
+        {
+          "command": "ideaHabits.gitFile.resetHead",
+          "group": "6_ref@4"
+        },
+        {
+          "command": "ideaHabits.gitFile.stash",
+          "group": "7_stash@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.unstash",
+          "group": "7_stash@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.remotes",
+          "group": "8_repo@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.clone",
+          "group": "8_repo@2"
+        }
       ],
       "commandPalette": [
+        {
+          "command": "ideaHabits.diff.goToSource",
+          "when": "activeWebviewPanelId =~ /^ideaHabits\\.diff\\./"
+        },
         {
           "command": "ideaHabits.openRecentProject"
         },
@@ -513,6 +673,10 @@
         },
         {
           "command": "ideaHabits.maven.executeGoal",
+          "when": "ideaHabitsMavenProjects"
+        },
+        {
+          "command": "ideaHabits.maven.showDependencies",
           "when": "ideaHabitsMavenProjects"
         },
         {
@@ -563,45 +727,137 @@
           "command": "ideaHabits.maven.effectivePom",
           "when": "never"
         },
-        { "command": "ideaHabits.gitFile.commit", "when": "never" },
-        { "command": "ideaHabits.gitFile.add", "when": "never" },
-        { "command": "ideaHabits.gitFile.annotate", "when": "never" },
-        { "command": "ideaHabits.gitFile.diff", "when": "never" },
-        { "command": "ideaHabits.gitFile.diffNewTab", "when": "never" },
-        { "command": "ideaHabits.gitFile.open", "when": "never" },
-        { "command": "ideaHabits.gitFile.compareRevision", "when": "never" },
-        { "command": "ideaHabits.gitFile.compareBranch", "when": "never" },
-        { "command": "ideaHabits.gitFile.history", "when": "never" },
-        { "command": "ideaHabits.gitFile.currentRevision", "when": "never" },
-        { "command": "ideaHabits.gitFile.rollback", "when": "never" },
-        { "command": "ideaHabits.gitFile.delete", "when": "never" },
-        { "command": "ideaHabits.gitFile.createPatch", "when": "never" },
-        { "command": "ideaHabits.gitFile.copyPatch", "when": "never" },
-        { "command": "ideaHabits.gitFile.shelve", "when": "never" },
-        { "command": "ideaHabits.gitFile.refresh", "when": "never" },
-        { "command": "ideaHabits.gitFile.push", "when": "never" },
-        { "command": "ideaHabits.gitFile.pull", "when": "never" },
-        { "command": "ideaHabits.gitFile.fetch", "when": "never" },
-        { "command": "ideaHabits.gitFile.merge", "when": "never" },
-        { "command": "ideaHabits.gitFile.rebase", "when": "never" },
-        { "command": "ideaHabits.gitFile.branches", "when": "never" },
-        { "command": "ideaHabits.gitFile.newBranch", "when": "never" },
-        { "command": "ideaHabits.gitFile.newTag", "when": "never" },
-        { "command": "ideaHabits.gitFile.resetHead", "when": "never" },
-        { "command": "ideaHabits.gitFile.stash", "when": "never" },
-        { "command": "ideaHabits.gitFile.unstash", "when": "never" },
-        { "command": "ideaHabits.gitFile.remotes", "when": "never" },
-        { "command": "ideaHabits.gitFile.clone", "when": "never" }
+        {
+          "command": "ideaHabits.gitFile.commit",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.add",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.annotate",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.diff",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.diffNewTab",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.open",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.compareRevision",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.compareBranch",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.history",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.currentRevision",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.rollback",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.delete",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.createPatch",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.copyPatch",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.shelve",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.refresh",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.push",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.pull",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.fetch",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.merge",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.rebase",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.branches",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.newBranch",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.newTag",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.resetHead",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.stash",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.unstash",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.remotes",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.clone",
+          "when": "never"
+        }
       ]
     },
     "submenus": [
       {
         "id": "ideaHabits.gitFileMenu",
-        "label": "Git (IDEA)"
+        "label": "Git"
       }
     ],
     "description": "IDEA-style Commit tool window, Git Log, Maven tool window, workbench layout and project switching for developers who know IntelliJ IDEA.",
     "keybindings": [
+      {
+        "key": "f4",
+        "command": "ideaHabits.diff.goToSource",
+        "when": "activeWebviewPanelId =~ /^ideaHabits\\.diff\\./ && editorAreaFocus"
+      },
       {
         "key": "cmd+k",
         "mac": "cmd+k",

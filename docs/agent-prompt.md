@@ -69,13 +69,15 @@ IDEA 的默认字体，编辑器、终端、调试控制台都用它。
   "workbench.editor.enablePreviewFromQuickOpen": false,
   "workbench.editor.enablePreviewFromCodeNavigation": false,
   "files.autoSave": "afterDelay",
-  "files.autoSaveDelay": 1000,
+  "files.autoSaveDelay": 0,
   "git.autofetch": true,
   "extensions.autoUpdate": "on"
 }
 ```
 
-这些值对应 IDEA 的默认观感和行为：新 UI 深色主题；IDEA 默认字体与 1.4 行高；不显示括号配对颜色和缩进参考线；高亮当前行；没有 minimap；终端和调试控制台同字体，终端标签在左侧；打开的文件都是正式标签，没有 VS Code 的斜体"预览标签"（三个 enablePreview 全关）；自动保存（IDEA 的习惯）；后台自动 fetch。`window.zoomLevel: 0.75` 和 `fontSize: 13` 是 14 寸 MacBook 的偏好，按我的屏幕 DPI 告诉我建议值，我确认后再写。
+`files.autoSave` 设为 `afterDelay`，延迟设为 `0` 毫秒，让 VS Code 在编辑后立即安排保存。`git.autofetch` 让 Git 在后台获取远端更新。
+
+界面沿用 IDEA 新 UI 的深色主题、字体和 1.4 倍行高。编辑器高亮当前行，隐藏括号配对颜色、缩进参考线和 minimap。终端和调试控制台使用同一字体，终端标签在左侧。关闭三个 `enablePreview` 设置后，打开的文件都使用正式标签。`window.zoomLevel: 0.75` 和 `fontSize: 13` 是 14 寸 MacBook 的偏好，按我的屏幕 DPI 告诉我建议值，我确认后再写。
 
 ## 第 4 步：keybindings.json
 
@@ -195,6 +197,7 @@ Gradle 项目追加（不写 Maven 那块；Gradle for Java `vscjava.vscode-grad
 
 - `code --list-extensions` 包含第 2 步全部扩展。
 - settings.json 和 keybindings.json 能被 VS Code 正常解析（JSON 合法）。
+- 检查当前工作区的自动保存生效值为 `afterDelay`、延迟为 `0` 毫秒。如果工作区、远程或语言设置覆盖了用户设置，指出覆盖的位置。
 - 系统里能找到 JetBrains Mono。
 - 如果我允许重载窗口：`Developer: Reload Window` 后，主题是 Islands Dark，⌘K 打开 IDEA 式提交面板，⌘9 打开底部 Git 日志，左侧有独立的 Maven 入口，资源管理器只剩文件树和时间线，差异页共用一个标签。重载前先问我，因为我可能有调试会话在跑。
 - 终端里 `java -version`、`mvn -v`、`node -v` 正常（只查看版本，不构建）。

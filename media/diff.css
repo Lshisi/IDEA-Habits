@@ -1,0 +1,44 @@
+#app { display: flex; flex-direction: column; --row: calc(var(--vscode-editor-font-size, 14px) * 1.58); }
+.diff-tools, .diff-labels { display: flex; align-items: center; flex: none; min-height: 29px; }
+.diff-tools { padding: 2px 7px; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.diff-tools select { border: 1px solid var(--vscode-dropdown-border, var(--line)); background: var(--vscode-dropdown-background, var(--bg)); font-size: 12px; height: 23px; max-width: 130px; }
+.diff-tools .tool-button { min-width: 23px; width: 23px; height: 23px; padding: 2px; }
+.diff-tools [aria-pressed=true] { background: var(--vscode-toolbar-activeBackground, var(--hover)); }
+#count { white-space: nowrap; color: var(--muted); font-size: 12px; }
+.diff-labels { display: grid; grid-template-columns: 1fr 1fr; min-height: 26px; }
+.diff-labels > div { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+#label-right, #include { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#include { cursor: pointer; flex: none; font-size: 11px; color: var(--muted); }
+#include[hidden] { display: none; }
+#include-file { margin: 0; }
+.diff-labels span { color: var(--muted); text-overflow: ellipsis; overflow: hidden; direction: rtl; text-align: left; }
+.diff-labels small { color: var(--muted); margin-left: auto; }
+.diff-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) auto clamp(30px, 3vw, 52px) auto minmax(0,1fr); }
+.diff-body, .diff-line, .line-number { font-family: var(--vscode-editor-font-family, ui-monospace, monospace); font-size: var(--vscode-editor-font-size, 14px); line-height: var(--row); }
+.diff-scroll { min-width: 0; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; overflow-anchor: none; }
+.paper { position: relative; min-width: 100%; }
+.lines { position: absolute; width: 100%; }
+.diff-line, .line-number { height: var(--row); white-space: pre; }
+.diff-line { padding: 0 4px; tab-size: 4; color: var(--vscode-editor-foreground, var(--fg)); }
+.numbers { position: relative; overflow: hidden; min-width: 0; color: var(--vscode-editorLineNumber-foreground, #737883); user-select: none; }
+#numbers-left { border-left: 1px solid var(--line); }
+#numbers-right { border-right: 1px solid var(--line); }
+.line-number { display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 0 6px; }
+.line-number.current-line { color: var(--vscode-editorLineNumber-activeForeground, var(--fg)); }
+.working-diff #numbers-right .line-number { padding-right: 2px; }
+.working-diff #numbers-right .line-number:not(:has(input))::after { content: ''; flex: 0 0 15px; }
+.line-number input { margin: 0; }
+.restore-hunk { display: grid; place-items: center; flex: 0 0 16px; height: 16px; background: transparent; border: 0; color: var(--vscode-editor-foreground); padding: 0; }
+.restore-hunk::before { content: ''; width: 14px; height: 14px; background: currentColor; mask: url('git-icons/arrowRight.svg') center / contain no-repeat; }
+.restore-hunk:hover { color: var(--vscode-textLink-foreground); }
+#divider { display: block; width: 100%; height: 100%; overflow: hidden; }
+.insert { --edge: var(--vscode-editorGutter-addedBackground, #629764); --tone: var(--vscode-diffEditor-insertedLineBackground, color-mix(in srgb, var(--edge) 22%, transparent)); --word: var(--vscode-diffEditor-insertedTextBackground, var(--tone)); }
+.delete { --edge: var(--vscode-editorGutter-deletedBackground, #aa6262); --tone: var(--vscode-diffEditor-removedLineBackground, color-mix(in srgb, var(--edge) 22%, transparent)); --word: var(--vscode-diffEditor-removedTextBackground, var(--tone)); }
+.modify { --edge: var(--vscode-editorGutter-modifiedBackground, #6987ae); --tone: color-mix(in srgb, var(--edge) 19%, transparent); --word: color-mix(in srgb, var(--edge) 45%, transparent); }
+.changed { background: var(--tone); }
+.boundary { box-shadow: inset 0 1px 0 var(--edge); }
+.ribbon { fill: var(--tone); stroke: none; }
+.ribbon-edge { fill: none; stroke: var(--edge); stroke-opacity: .55; stroke-width: 1; }
+.diff-line mark { color: inherit; background: var(--word); }
+.diff-notice { flex: 1; padding: 40px 15px; text-align: center; color: var(--muted); }
+.diff-body[hidden], .diff-notice[hidden] { display: none; }

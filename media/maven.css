@@ -2,27 +2,38 @@
 body[data-view="maven"] {
   --bg: var(--vscode-sideBar-background, #191a1c);
   --mv-pressed: var(--vscode-toolbar-hoverBackground, #383a42);
+  --mv-menu-corner: url("maven-toolbar/dropdown_dark.svg");
 }
+body[data-view="maven"]:is(.vscode-light, .vscode-high-contrast-light) { --mv-menu-corner: url("maven-toolbar/dropdown.svg"); }
 .mv-layout { display: flex; flex-direction: column; height: 100%; }
 
-/* Toolbar: IDEA's order with separators; "Sync All" is a split button. */
-.mv-toolbar { display: flex; align-items: center; gap: 2px; padding: 4px 8px; min-height: 34px; border-bottom: 1px solid var(--line); }
-.mv-toolbar .tool-button { height: 26px; min-width: 26px; padding: 1px 5px; }
-.mv-split { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.mv-split .tool-button { border-radius: 0; }
-.mv-split .tool-button:hover:not(:disabled) { background: var(--hover); }
-.mv-split-main { border-right: 1px solid var(--line); }
-.mv-split-arrow { min-width: 18px; padding: 1px 2px; }
-.mv-split-arrow .codicon { font-size: 14px; }
-.mv-separator { width: 1px; height: 18px; margin: 0 5px; background: var(--line); flex: 0 0 1px; }
-.mv-toggle.active { background: var(--mv-pressed); }
-.mv-badged { position: relative; display: inline-flex; width: 16px; height: 16px; }
-.mv-badged .codicon:last-child { position: absolute; right: -6px; bottom: -4px; font-size: 10px; color: #5c9dff; }
-.mv-image { display: inline-block; width: 16px; height: 16px; background: center / contain no-repeat; }
-.mv-image-offline { background-image: url("offline.svg"); }
-.mv-image-skip-tests { background-image: url("skip-tests.svg"); }
-body.vscode-light .mv-image-offline { background-image: url("offline-light.svg"); }
-body.vscode-light .mv-image-skip-tests { background-image: url("skip-tests-light.svg"); }
+.mv-toolbar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: 2px; padding: 4px 8px; min-height: 34px; border-bottom: 1px solid var(--line); }
+.mv-toolbar > * { flex-shrink: 0; }
+.mv-toolbar .tool-button { width: 24px; min-width: 0; height: 24px; padding: 0; }
+.mv-toolbar .mv-sync-arrow { width: 14px; }
+.mv-toolbar .tool-button:hover:not(:disabled), .mv-toolbar [aria-pressed="true"] { background: var(--mv-pressed); }
+.mv-toolbar :disabled .mv-glyph { background: currentColor; mask: var(--mv-dark) center / contain no-repeat; }
+.mv-separator { height: 20px; margin: 0 2px; background: var(--line); flex: 0 0 1px; }
+
+.mv-glyph { position: relative; display: inline-block; width: 16px; height: 16px; background: var(--mv-dark) center / contain no-repeat; }
+body:is(.vscode-light, .vscode-high-contrast-light) .mv-glyph { background-image: var(--mv-light); }
+.mv-glyph.menu-icon { flex: 0 0 16px; }
+.mv-refresh { --mv-light: url("maven-toolbar/refresh.svg"); --mv-dark: url("maven-toolbar/refresh_dark.svg"); }
+.mv-forceRefresh { --mv-light: url("maven-toolbar/forceRefresh.svg"); --mv-dark: url("maven-toolbar/forceRefresh_dark.svg"); }
+.mv-buttonDropTriangle { width: 8px; height: 4px; --mv-light: url("maven-toolbar/buttonDropTriangle.svg"); --mv-dark: url("maven-toolbar/buttonDropTriangle_dark.svg"); }
+.mv-updateFolders { --mv-light: url("maven-toolbar/updateFolders.svg"); --mv-dark: url("maven-toolbar/updateFolders_dark.svg"); }
+.mv-download { --mv-light: url("maven-toolbar/download.svg"); --mv-dark: url("maven-toolbar/download_dark.svg"); }
+.mv-add { --mv-light: url("maven-toolbar/add.svg"); --mv-dark: url("maven-toolbar/add_dark.svg"); }
+.mv-remove { --mv-light: url("maven-toolbar/remove.svg"); --mv-dark: url("maven-toolbar/remove_dark.svg"); }
+.mv-run { --mv-light: url("maven-toolbar/run.svg"); --mv-dark: url("maven-toolbar/run_dark.svg"); }
+.mv-runAnything { --mv-light: url("maven-toolbar/runAnything.svg"); --mv-dark: url("maven-toolbar/runAnything_dark.svg"); }
+.mv-toggleOfflineMode { --mv-light: url("maven-toolbar/toggleOfflineMode.svg"); --mv-dark: url("maven-toolbar/toggleOfflineMode_dark.svg"); }
+.mv-showIgnored { --mv-light: url("maven-toolbar/showIgnored.svg"); --mv-dark: url("maven-toolbar/showIgnored_dark.svg"); }
+.mv-dependencyAnalyzer { --mv-light: url("maven-toolbar/dependencyAnalyzer.svg"); --mv-dark: url("maven-toolbar/dependencyAnalyzer_dark.svg"); }
+.mv-expandAll { --mv-light: url("maven-toolbar/expandAll.svg"); --mv-dark: url("maven-toolbar/expandAll_dark.svg"); }
+.mv-collapseAll { --mv-light: url("maven-toolbar/collapseAll.svg"); --mv-dark: url("maven-toolbar/collapseAll_dark.svg"); }
+.mv-settings { --mv-light: url("maven-toolbar/settings.svg"); --mv-dark: url("maven-toolbar/settings_dark.svg"); }
+.mv-download::after, .mv-settings::after { content: ""; position: absolute; inset: 0; transform: translate(1px, 1px); background: var(--mv-menu-corner) center / contain no-repeat; }
 
 /* Tree: one indent step per level, chevron column kept for leaves so icons line up like IDEA's. */
 .mv-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 12px; }
@@ -46,9 +57,6 @@ body.vscode-light .mv-icon-folderMaven { background-image: url("maven-folder-m-l
 .mv-description { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
 .mv-row input.checkbox { margin: 0; }
 .mv-inline { display: none; align-items: center; justify-content: center; margin-left: auto; height: 20px; min-width: 20px; padding: 0 3px; background: transparent; border: 0; border-radius: 3px; color: var(--fg); cursor: pointer; }
-.mv-inline .codicon { font-size: 14px; }
+.mv-inline .mv-glyph { width: 14px; height: 14px; }
 .mv-row:hover .mv-inline, .mv-row.selected .mv-inline, .mv-inline:focus-visible { display: inline-flex; }
 .mv-inline:hover { background: var(--hover); }
-
-/* The "Reload" entry of the sync dropdown carries IDEA's red sync icon. */
-.menu-icon.mv-reload { color: #e06c75; }

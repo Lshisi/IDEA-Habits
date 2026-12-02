@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const { app, saved, persist, send, on, element, byId, button, checkbox, caret, fileIcon, statusClass, splitPath,
-    fullName, showMenu, ready } = window.ideaKit;
+    fullName, formatDate, ideaIcon, showMenu, ready } = window.ideaKit;
   /* IDEA-style commit tool window: changelist group → repository → file, one indent step per level.
    * Unversioned files form their own group, like IDEA's "Unversioned Files" changelist. */
   const GROUPS = [
@@ -19,14 +19,16 @@
   let state = { repos: [], selected: [], recent: [], draft: '', busy: false, notice: '', discovering: false };
   let shelves = { repos: [], showRecycled: false };
   let stashes = { repos: [] };
-  let activeFile = '';
+  let activeChangeRow = '';
   let selectedEntry = '';
+  let shelfFileId = '';
+  let showDirectories = saved.showDirectories !== false;
   let draftTimer;
   const persistFolders = () => persist({ tab, collapsed: [...collapsed], collapsedGroups: [...collapsedGroups], expandedEntries: [...expandedEntries] });
 
   function buildCommit() {
     app.innerHTML = `<main class="commit-layout">
-      <nav class="commit-tabs" role="tablist">${TABS.map(([id, label]) => `<button type="button" role="tab" class="commit-tab" data-tab="${id}">${label}</button>`).join('')}</nav>
+      <div class="commit-heading"><nav class="commit-tabs" role="tablist">${TABS.map(([id, label]) => `<button type="button" role="tab" class="commit-tab" data-tab="${id}">${label}</button>`).join('')}</nav><button id="commit-more" class="tool-button" title="更多 Git 操作" aria-label="更多 Git 操作" aria-haspopup="menu"><span class="codicon codicon-ellipsis"></span></button></div>
       <div class="toolbar" id="commit-toolbar"></div>
       <div id="tab-body" class="tab-body"></div>
       <footer class="commit-footer" id="commit-footer">
@@ -38,6 +40,11 @@
       </footer>
     </main>`;
     for (const node of app.querySelectorAll('.commit-tab')) node.addEventListener('click', () => switchTab(node.dataset.tab));
+    byId('commit-more').addEventListener('click', event => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      showMenu([{ label: 'Git 贮藏…', run: () => switchTab('stash') },
+        { label: '更新项目…', run: () => send('updateProject') }, { label: '打开 Git 日志', run: () => send('showLog') }], rect.left, rect.bottom);
+    });
     const message = byId('commit-message');
     message.addEventListener('input', () => {
       state.draft = message.value;
@@ -77,6 +84,13 @@
 
   function renderTab() {
     const body = byId('tab-body');
+    for (const node of app.querySelectorAll('.commit-tab')) {
+      const active = node.dataset.tab === tab;
+      node.hidden = node.dataset.tab === 'stash' && !active;
+      node.classList.toggle('active', active);
+      node.setAttribute('aria-selected', String(active));
+    }
+    byId('commit-footer').hidden = tab !== 'commit';
     if (tab === 'commit') {
       body.innerHTML = '<div id="change-tree" class="change-tree" role="tree" aria-label="待提交文件"></div>';
       renderChanges();
@@ -92,30 +106,16 @@
     tools.replaceChildren();
     const tool = (icon, title, run, extra = '') => {
       const node = button('', title, run, 'tool-button' + (extra ? ' ' + extra : ''));
-      node.appendChild(element('span', `codicon codicon-${icon}`));
+      node.setAttribute('aria-label', title);
+      node.append(tab === 'stash' ? element('span', `codicon codicon-${icon}`) : ideaIcon(icon));
       return node;
     };
     if (tab === 'commit') {
-      const hint = element('span', 'toolbar-hint', '正在读取仓库…');
-      hint.id = 'repo-summary';
-      hint.title = '未勾选的文件不会进入提交';
-      tools.append(tool('discard', '回滚勾选的文件（IDEA: Rollback）', () => send('rollback')),
-        tool('cloud-download', '更新项目…（IDEA: Update Project）', () => send('updateProject')),
-        tool('eye', '显示所选文件的差异（IDEA: Show Diff）', showDiff),
-        tool('add', '把勾选的未版本控制文件添加到版本控制（IDEA: Add to VCS）', () => send('addFiles')),
-        tool('archive', '搁置更改…（IDEA: Shelve）', () => send('shelve')),
-        element('span', 'toolbar-separator'),
-        tool('refresh', '刷新改动', () => send('refresh')),
-        tool('collapse-all', '折叠 / 展开仓库', toggleAllGroups),
-        tool('git-commit', '打开底部 Git 日志 · ⌘9', () => send('showLog')),
-        hint);
+      tools.append(tool('refresh', '刷新（Refresh）', () => send('refresh')),
+        tool('rollback', '回滚…（Rollback）', () => send('rollback', { ids: actionIds() }), 'rollback-tool'),
+        tool('shelve', '静默搁置（Shelve Silently）', () => send('shelveSilently', { ids: actionIds() }), 'needs-changes'));
     } else if (tab === 'shelf') {
-      tools.append(tool('inbox', '取消搁置：应用补丁并保留搁置列表', () => entryTool('shelf', 'unshelve'), 'needs-entry'),
-        tool('eye', '显示差异', () => expandSelected('shelf'), 'needs-entry'),
-        tool('edit', '重命名搁置列表…', () => entryTool('shelf', 'rename'), 'needs-entry'),
-        tool('trash', '删除搁置列表（移入已删除）', () => entryTool('shelf', 'delete'), 'needs-entry'),
-        element('span', 'toolbar-separator'),
-        tool('eye-unwatch', '显示已删除的搁置', toggleRecycled, shelves.showRecycled ? 'checked' : ''));
+      tools.append(tool('unshelve', '取消搁置…（Unshelve）', () => entryTool('shelf', 'unshelve'), 'needs-entry'));
     } else {
       tools.append(tool('add', '创建贮藏…', () => send('stashAction', { action: 'create' })),
         tool('git-stash-pop', '应用并删除所选贮藏', () => entryTool('stash', 'pop'), 'needs-entry'),
@@ -124,36 +124,61 @@
         tool('trash', '丢弃所选贮藏', () => entryTool('stash', 'drop'), 'needs-entry'),
         tool('refresh', '刷新贮藏列表', () => send('tab', { tab })));
     }
+    if (tab !== 'stash') {
+      const options = tool('options', '视图选项', showViewOptions, 'view-options');
+      options.setAttribute('aria-haspopup', 'menu');
+      tools.append(options, tool('expand', '全部展开（Expand All）', () => setTreeExpanded(true)),
+        tool('collapse', '全部折叠（Collapse All）', () => setTreeExpanded(false)));
+    }
     updateToolbarState();
-    if (tab === 'commit') renderChanges();
   }
 
   function updateToolbarState() {
-    const enabled = !!selectedEntry;
-    for (const node of app.querySelectorAll('.needs-entry')) node.disabled = !enabled;
+    for (const node of app.querySelectorAll('.needs-changes')) node.disabled = state.busy || !actionIds().length;
+    const rollback = app.querySelector('.rollback-tool');
+    if (rollback) rollback.disabled = state.busy || !state.repos.some(repo => repo.changes.some(file => !file.conflict));
+    const enabled = tab !== 'commit' && visibleEntries(tab).some(entry => entry.id === selectedEntry);
+    for (const node of app.querySelectorAll('.needs-entry')) node.disabled = !enabled || state.busy;
   }
 
-  function toggleAllGroups() {
-    const groups = GROUPS.map(group => ({
-      key: group.key,
-      repos: state.repos.filter(repo => repo.changes.some(group.accepts))
-    })).filter(group => group.repos.length);
-    const allCollapsed = groups.every(group => collapsedGroups.has(group.key) &&
-      group.repos.every(repo => collapsed.has(`${repo.id}:${group.key}`)));
-    for (const group of groups) {
-      if (allCollapsed) collapsedGroups.delete(group.key); else collapsedGroups.add(group.key);
-      for (const repo of group.repos) {
-        const key = `${repo.id}:${group.key}`;
-        if (allCollapsed) collapsed.delete(key); else collapsed.add(key);
+  function actionIds() {
+    if (state.selected.length || !activeChangeRow) return state.selected;
+    return state.repos.flatMap(repo => repo.changes.filter(file => {
+      const group = file.untracked ? 'unversioned' : 'changes';
+      return !file.conflict && (activeChangeRow === file.id || activeChangeRow === group || activeChangeRow === `${repo.id}:${group}`);
+    }).map(file => file.id));
+  }
+
+  function setTreeExpanded(expand) {
+    if (tab === 'shelf') {
+      for (const entry of visibleEntries(tab)) {
+        if (expand) expandedEntries.add(entry.id); else expandedEntries.delete(entry.id);
+      }
+    } else {
+      for (const group of GROUPS) {
+        if (expand) collapsedGroups.delete(group.key); else collapsedGroups.add(group.key);
+        for (const repo of state.repos) {
+          const key = `${repo.id}:${group.key}`;
+          if (expand) collapsed.delete(key); else collapsed.add(key);
+        }
       }
     }
     persistFolders();
-    renderChanges();
+    renderTab();
   }
 
-  function showDiff() {
-    const id = activeFile || state.selected[0];
-    if (id) send('openDiff', { id });
+  function showViewOptions(event) {
+    const items = [{ label: '显示文件目录', icon: showDirectories ? 'codicon-check' : '', run: () => {
+      showDirectories = !showDirectories;
+      persist({ showDirectories });
+      renderTab();
+    } }];
+    if (tab === 'shelf') items.push({ label: '显示已删除的搁置', icon: shelves.showRecycled ? 'codicon-check' : '', run: () => {
+      shelves.showRecycled = !shelves.showRecycled;
+      renderTab();
+    } });
+    const rect = event.currentTarget.getBoundingClientRect();
+    showMenu(items, rect.left, rect.bottom);
   }
 
   function requestCommit(push) {
@@ -171,6 +196,7 @@
     const scroll = container.scrollTop;
     container.replaceChildren();
     const selected = new Set(state.selected);
+    const partial = new Set(state.partial);
     const repos = state.repos.map((repo, index) => ({ ...repo, index }));
     let displayed = 0;
     for (const group of GROUPS) {
@@ -181,12 +207,13 @@
       displayed++;
       const open = !collapsedGroups.has(group.key);
       const checkedCount = files.filter(file => selected.has(file.id)).length;
-      const root = element('div', 'changes-root');
+      const root = element('div', 'changes-root' + (activeChangeRow === group.key ? ' active-row' : ''));
+      root.addEventListener('click', () => { activeChangeRow = group.key; renderChanges(); });
       root.setAttribute('role', 'treeitem');
       root.setAttribute('aria-level', '1');
       root.setAttribute('aria-expanded', String(open));
       root.append(caret(open, group.key, collapsedGroups, rerenderChanges),
-        checkbox(files.length > 0 && checkedCount === files.length, checkedCount > 0 && checkedCount < files.length,
+        checkbox(files.length > 0 && checkedCount === files.length, checkedCount > 0 && (checkedCount < files.length || files.some(file => partial.has(file.id))),
           checked => send('select', { ids: files.map(file => file.id), checked }), state.busy || !files.length),
         element('span', 'root-title', group.title),
         element('span', 'muted', `${members.reduce((count, repo) => count + repo.changes.length, 0)} 个文件`));
@@ -199,13 +226,15 @@
         }
         const validFiles = repo.changes.filter(file => !file.conflict);
         const count = validFiles.filter(file => selected.has(file.id)).length;
-        const expanded = !collapsed.has(`${repo.id}:${group.key}`);
-        const header = element('div', 'repo-header');
+        const repoRow = `${repo.id}:${group.key}`;
+        const expanded = !collapsed.has(repoRow);
+        const header = element('div', 'repo-header' + (activeChangeRow === repoRow ? ' active-row' : ''));
+        header.addEventListener('click', () => { activeChangeRow = repoRow; renderChanges(); });
         header.setAttribute('role', 'treeitem');
         header.setAttribute('aria-level', '2');
         header.setAttribute('aria-expanded', String(expanded));
         header.append(caret(expanded, `${repo.id}:${group.key}`, collapsed, rerenderChanges),
-          checkbox(validFiles.length > 0 && count === validFiles.length, count > 0 && count < validFiles.length,
+          checkbox(validFiles.length > 0 && count === validFiles.length, count > 0 && (count < validFiles.length || validFiles.some(file => partial.has(file.id))),
             checked => send('select', { ids: validFiles.map(file => file.id), checked }), state.busy || !validFiles.length),
           element('span', `repo-square color-${repo.index % 8}`), element('span', 'repo-name', repo.name),
           element('span', 'muted repo-count', `${repo.changes.length} 个文件`));
@@ -218,22 +247,28 @@
           splitPath(a.path).name.localeCompare(splitPath(b.path).name) || a.path.localeCompare(b.path));
         for (const file of sortedFiles) {
           const pieces = splitPath(file.path);
-          const row = element('div', `change-row ${activeFile === file.id ? 'active-row' : ''}`);
+          const row = element('div', `change-row ${activeChangeRow === file.id ? 'active-row' : ''}`);
           row.setAttribute('role', 'treeitem');
           row.setAttribute('aria-level', '3');
           row.tabIndex = 0;
           row.title = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+          row.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commitFile', changeId: file.id, untracked: file.untracked, conflict: file.conflict, deleted: file.status === 'D' });
           const name = element('span', 'file-name ' + statusClass(file.status), pieces.name);
-          row.append(checkbox(selected.has(file.id), false, checked => send('select', { ids: [file.id], checked }),
-            state.busy || file.conflict), fileIcon(file.path), name,
-            element('span', 'file-directory', pieces.directory), element('span', 'status-letter ' + statusClass(file.status), file.status));
-          const openFile = () => { activeFile = file.id; renderChanges(); send('openDiff', { id: file.id }); };
+          row.append(checkbox(selected.has(file.id) && !partial.has(file.id), partial.has(file.id), checked => send('select', { ids: [file.id], checked }),
+            state.busy || file.conflict), fileIcon(file.path), name);
+          if (showDirectories) row.append(element('span', 'file-directory', pieces.directory));
+          row.append(element('span', 'status-letter ' + statusClass(file.status), file.status));
+          const openFile = () => {
+            activeChangeRow = file.id;
+            container.querySelector('.active-row')?.classList.remove('active-row'); row.classList.add('active-row');
+            updateToolbarState(); send('openDiff', { id: file.id });
+          };
           row.addEventListener('click', openFile);
-          row.addEventListener('contextmenu', event => {
-            event.preventDefault();
-            activeFile = file.id;
-            renderChanges();
-            showFileMenu(file, event);
+          row.addEventListener('contextmenu', () => {
+            activeChangeRow = file.id;
+            container.querySelector('.active-row')?.classList.remove('active-row');
+            row.classList.add('active-row');
+            updateToolbarState();
           });
           row.addEventListener('keydown', event => {
             if (event.key === 'Enter') openFile();
@@ -251,12 +286,11 @@
       container.append(empty);
     }
     container.scrollTop = scroll;
-    const summary = byId('repo-summary');
-    if (summary) summary.textContent = `${state.repos.length} 个仓库 · 仅提交勾选文件`;
     updateCommitControls();
   }
 
   function updateCommitControls() {
+    updateToolbarState();
     const selected = new Set(state.selected);
     const repos = state.repos.filter(repo => repo.changes.some(file => selected.has(file.id)));
     byId('selection-summary').textContent = state.selected.length ?
@@ -273,67 +307,6 @@
     byId('commit-notice').textContent = state.notice;
   }
 
-  /* IDEA's changelist context menu. The Git(G) submenu mirrors IDEA's and the Explorer's "Git (IDEA)" menu;
- * every action runs in the extension host through the fileAction message. */
-  function gitMenuItems(file) {
-    const act = action => () => send('fileAction', { action, id: file.id });
-    const tracked = !file.untracked;
-    return [
-      { label: '提交文件…', run: act('commit') },
-      '-',
-      { label: '添加', hint: 'Ctrl+Alt+A', disabled: tracked, run: act('add') },
-      '-',
-      { label: '使用 Git 追溯注解', disabled: !tracked, run: act('annotate') },
-      { label: '显示差异', hint: 'Ctrl+D', run: act('diff') },
-      { label: '与修订比较…', disabled: !tracked, run: act('compareRevision') },
-      { label: '与分支或标签比较…', disabled: !tracked, run: act('compareBranch') },
-      { label: '显示历史记录', disabled: !tracked, run: act('history') },
-      { label: '显示当前修订', disabled: !tracked || file.status === 'D', run: act('currentRevision') },
-      { label: '回滚…', hint: 'Ctrl+Alt+Z', disabled: file.conflict, run: act('rollback') },
-      '-',
-      { label: '推送…', hint: 'Ctrl+Shift+K', run: act('push') },
-      { label: '拉取…', run: act('pull') },
-      { label: '提取', run: act('fetch') },
-      '-',
-      { label: '合并…', run: act('merge') },
-      { label: '变基…', run: act('rebase') },
-      '-',
-      { label: '分支…', hint: 'Ctrl+Shift+`', run: act('branches') },
-      { label: '新建分支…', hint: 'Ctrl+Alt+N', run: act('newBranch') },
-      { label: '新建标记…', run: act('newTag') },
-      { label: '重置 HEAD…', run: act('resetHead') },
-      '-',
-      { label: '隐藏更改…', disabled: file.conflict, run: act('stash') },
-      { label: '取消隐藏更改…', run: act('unstash') },
-      '-',
-      { label: '管理远程…', run: act('remotes') },
-      { label: '克隆…', run: act('clone') }
-    ];
-  }
-
-  function showFileMenu(file, event) {
-    const act = action => () => send('fileAction', { action, id: file.id });
-    showMenu([
-      { label: '提交文件…', run: act('commit') },
-      '-',
-      { label: '回滚…', hint: 'Ctrl+Alt+Z', disabled: file.conflict, run: act('rollback') },
-      { label: '显示差异', hint: 'Ctrl+D', run: act('diff') },
-      { label: '在新标签页中显示差异', run: act('diffNewTab') },
-      { label: '跳转到源', run: act('open') },
-      '-',
-      { label: '删除…', hint: 'Delete', danger: true, run: act('delete') },
-      ...(file.untracked ? [{ label: '添加到 VCS', hint: 'Ctrl+Alt+A', run: act('add') }] : []),
-      '-',
-      { label: '从本地更改创建补丁…', run: act('createPatch') },
-      { label: '作为补丁复制到剪贴板', run: act('copyPatch') },
-      { label: '搁置更改…', disabled: file.conflict, run: act('shelve') },
-      '-',
-      { label: '刷新', run: () => send('refresh') },
-      '-',
-      { label: 'Git(G)', items: gitMenuItems(file) }
-    ], event.clientX, event.clientY);
-  }
-
   /* ---------- 搁置 (Shelf) and 贮藏 (Stash) lists ---------- */
 
   const entryRepos = type => type === 'shelf' ? shelves.repos : stashes.repos;
@@ -343,7 +316,7 @@
 
   function entryTool(type, action) {
     const entry = visibleEntries(type).find(item => item.id === selectedEntry);
-    if (entry) send(`${type}Action`, { action, id: entry.id });
+    if (entry) send(`${type}Action`, { action, id: entry.id, fileId: type === 'shelf' ? shelfFileId || undefined : undefined });
   }
 
   function expandSelected(type) {
@@ -352,12 +325,6 @@
     expandedEntries.add(entry.id);
     if (type === 'stash' && !stashFiles.has(entry.id)) send('stashAction', { action: 'files', id: entry.id });
     persistFolders();
-    renderTab();
-  }
-
-  function toggleRecycled(event) {
-    shelves.showRecycled = !shelves.showRecycled;
-    event.currentTarget.classList.toggle('checked', shelves.showRecycled);
     renderTab();
   }
 
@@ -371,19 +338,28 @@
       entries: [...repo.entries].sort((a, b) => b.time - a.time)
         .filter(entry => type !== 'shelf' || !entry.recycled || shelves.showRecycled)
     })).filter(repo => repo.entries.length);
-    for (const repo of repos) {
-      const header = element('div', 'repo-header entry-repo');
-      header.append(element('span', `repo-square color-${repo.index % 8}`), element('span', 'repo-name', repo.name),
-        element('span', 'muted repo-count', `${repo.entries.length} 项`));
-      container.append(header);
-      for (const entry of repo.entries) container.append(entryNode(type, entry));
+    if (type === 'shelf') {
+      const entries = repos.flatMap(repo => repo.entries).sort((left, right) => right.time - left.time);
+      for (const entry of entries) container.append(entryNode(type, entry));
+      container.oncontextmenu = event => {
+        event.preventDefault();
+        showMenu([{ label: '导入补丁…', run: () => send('shelfAction', { action: 'importPatch' }) }], event.clientX, event.clientY);
+      };
+    } else {
+      for (const repo of repos) {
+        const header = element('div', 'repo-header entry-repo');
+        header.append(element('span', `repo-square color-${repo.index % 8}`), element('span', 'repo-name', repo.name),
+          element('span', 'muted repo-count', `${repo.entries.length} 项`));
+        container.append(header);
+        for (const entry of repo.entries) container.append(entryNode(type, entry));
+      }
     }
     if (!repos.length) {
       const empty = element('div', 'empty-state');
       const shelf = type === 'shelf';
       empty.append(element('span', `empty-mark codicon codicon-${shelf ? 'archive' : 'git-stash'}`),
         element('strong', '', shelf ? (shelves.showRecycled ? '没有搁置的更改' : '没有搁置的更改（已删除的已隐藏）') : '没有贮藏'),
-        element('span', 'muted', shelf ? '在"提交"中勾选文件后点击工具栏的"搁置"，改动会存成 .idea/shelf 下的补丁' :
+        element('span', 'muted', shelf ? '在「提交」中勾选文件，再点击向下箭头静默搁置。' :
           '点击工具栏的 + 创建贮藏，或用"更新项目"的"先贮藏本地改动"'));
       container.append(empty);
     }
@@ -394,21 +370,28 @@
   function entryNode(type, entry) {
     const open = expandedEntries.has(entry.id);
     const files = type === 'shelf' ? entry.files : stashFiles.get(entry.id);
-    const wrap = element('div', 'entry');
-    const row = element('div', `entry-row${selectedEntry === entry.id ? ' active-row' : ''}`);
+    const shelf = type === 'shelf';
+    const wrap = element('div', shelf ? 'entry shelf-entry' : 'entry');
+    const row = element('div', `entry-row${selectedEntry === entry.id && !(shelf && shelfFileId) ? ' active-row' : ''}`);
     row.tabIndex = 0;
     row.setAttribute('role', 'treeitem');
-    row.setAttribute('aria-level', '2');
+    row.setAttribute('aria-level', shelf ? '1' : '2');
     row.setAttribute('aria-expanded', String(open));
-    row.title = type === 'shelf' ? `${entry.name} · ${entry.files.length} 个文件` : entry.message;
-    row.append(caret(open, entry.id, expandedEntries, () => { persistFolders(); renderTab(); }),
-      element('span', `codicon entry-icon codicon-${type === 'shelf' ? 'archive' : 'git-stash'}`),
-      element('span', 'entry-name' + (entry.recycled ? ' recycled' : ''), entryTitle(entry)),
-      element('span', 'entry-meta', type === 'shelf' ? `${entry.files.length} 个文件 · ${fullName(entry.time / 1000)}` :
+    const count = shelf && entry.large ? '大型补丁' : `${entry.files?.length ?? 0} 个文件`;
+    row.title = shelf ? `${entry.repoName} · ${entry.name} · ${fullName(entry.time / 1000)}` : entry.message;
+    row.append(caret(open, entry.id, expandedEntries, () => { persistFolders(); renderEntries(type); }));
+    if (!shelf) row.append(element('span', 'codicon entry-icon codicon-git-stash'));
+    const when = Date.now() - entry.time < 60000 ? '刚刚' : formatDate(entry.time / 1000);
+    row.append(element('span', 'entry-name' + (entry.recycled ? ' recycled' : ''), entryTitle(entry)),
+      element('span', 'entry-meta', shelf ? `${count}${entry.binaryFiles ? '（另含二进制附件）' : ''}，${when}` :
         `${entry.ref} · ${fullName(entry.time / 1000)}`));
     if (entry.recycled) row.append(element('span', 'entry-flag', '已删除'));
-    const select = () => {
-      if (selectedEntry !== entry.id) { selectedEntry = entry.id; renderTab(); }
+    const select = (fileId = '') => {
+      selectedEntry = entry.id;
+      shelfFileId = fileId;
+      for (const active of byId('entry-list').querySelectorAll('.active-row')) active.classList.remove('active-row');
+      if (!fileId) row.classList.add('active-row');
+      updateToolbarState();
     };
     const toggle = () => {
       if (expandedEntries.has(entry.id)) expandedEntries.delete(entry.id);
@@ -416,15 +399,16 @@
         expandedEntries.add(entry.id);
         if (type === 'stash') requestStashFiles(entry);
       }
-      selectedEntry = entry.id;
+      select();
       persistFolders();
       renderTab();
     };
-    row.addEventListener('click', event => { select(); if (event.target.closest('.caret') || event.detail === 2) toggle(); });
+    row.addEventListener('click', () => select());
+    row.addEventListener('dblclick', toggle);
     row.addEventListener('contextmenu', event => {
       event.preventDefault();
-      selectedEntry = entry.id;
-      renderTab();
+      event.stopPropagation();
+      select();
       showEntryMenu(type, entry, event);
     });
     row.addEventListener('keydown', event => {
@@ -437,11 +421,22 @@
     const list = element('div', 'entry-files');
     if (type === 'stash') requestStashFiles(entry);
     if (!files) list.append(element('div', 'entry-files-hint', '正在读取文件…'));
-    else if (!files.length) list.append(element('div', 'entry-files-hint', '没有文件'));
+    else if (!files.length) list.append(element('div', 'entry-files-hint', entry.large ? '补丁超过 16 MiB，文件列表不展开' : '没有可预览的文件'));
     for (const file of files || []) {
-      const node = button('', file.oldPath ? `${file.oldPath} → ${file.path}` : file.path,
-        () => send(`${type}Action`, { action: 'openFile', id: entry.id, fileId: file.id }), 'history-file entry-file');
-      node.append(element('span', 'status-letter ' + statusClass(file.status), file.status), fileIcon(file.path),
+      const openFile = () => send(`${type}Action`, { action: 'openFile', id: entry.id, fileId: file.id });
+      const selectFile = () => { select(file.id); node.classList.add('active-row'); };
+      const node = button('', file.oldPath ? `${file.oldPath} → ${file.path}` : file.path, shelf ? selectFile : openFile, 'history-file entry-file');
+      if (shelf) {
+        const pieces = splitPath(file.path);
+        node.append(fileIcon(file.path), element('span', 'file-name ' + statusClass(file.status), pieces.name));
+        if (showDirectories) node.append(element('span', 'file-directory', pieces.directory));
+        if (entry.id === selectedEntry && file.id === shelfFileId) node.classList.add('active-row');
+        node.addEventListener('dblclick', openFile);
+        node.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); openFile(); } });
+        node.addEventListener('contextmenu', event => {
+          event.preventDefault(); event.stopPropagation(); selectFile(); showEntryMenu(type, entry, event, file);
+        });
+      } else node.append(element('span', 'status-letter ' + statusClass(file.status), file.status), fileIcon(file.path),
         element('span', 'history-file-path', file.path));
       list.append(node);
     }
@@ -455,16 +450,21 @@
     send('stashAction', { action: 'files', id: entry.id });
   }
 
-  function showEntryMenu(type, entry, event) {
-    const act = action => () => send(`${type}Action`, { action, id: entry.id });
+  function showEntryMenu(type, entry, event, file) {
+    const act = action => () => send(`${type}Action`, { action, id: entry.id, fileId: file?.id });
     const items = type === 'shelf' ? [
       { label: '取消搁置…', run: act('unshelve') },
-      { label: '取消搁置并删除', run: act('unshelveDelete') },
+      { label: '恢复搁置列表', disabled: !entry.recycled, run: act('restore') },
+      { label: '显示差异', disabled: !entry.files.length, run: act('openFile') },
+      { label: '在新标签页中显示差异', disabled: !entry.files.length, run: act('diffNewTab') },
+      { label: '与本地文件比较', disabled: !entry.files.length, run: act('compareLocal') },
+      { label: '创建补丁…', run: act('exportPatch') },
+      { label: '作为补丁复制到剪贴板', run: act('copyPatch') },
+      { label: '导入补丁…', run: act('importPatch') },
       '-',
-      { label: '重命名…', run: act('rename') },
-      ...(entry.recycled ? [{ label: '恢复', run: act('restore') }] : []),
-      '-',
-      { label: entry.recycled ? '彻底删除' : '删除', danger: true, run: act(entry.recycled ? 'purge' : 'delete') }
+      { label: '重命名搁置列表…', run: act('rename') },
+      ...(!file && !entry.recycled ? [{ label: '取消搁置并删除列表…', run: act('unshelveDelete') }] : []),
+      { label: entry.recycled ? '彻底删除搁置列表…' : '删除搁置列表…', danger: true, run: act(entry.recycled ? 'purge' : 'delete') }
     ] : [
       { label: '应用…', run: act('apply') },
       { label: '应用并删除', run: act('pop') },
@@ -486,23 +486,35 @@
   });
   on('shelf', message => {
     shelves = { repos: message.repos, showRecycled: shelves.showRecycled };
-    if (!visibleEntries('shelf').some(entry => entry.id === selectedEntry)) selectedEntry = '';
-    if (tab === 'shelf') renderTab();
+    if (tab === 'shelf') {
+      if (!visibleEntries('shelf').some(entry => entry.id === selectedEntry)) { selectedEntry = ''; shelfFileId = ''; }
+      renderEntries('shelf');
+    }
   });
   on('stash', message => {
     stashes = { repos: message.repos };
     /* stash@{n} names shift after every apply or drop, so cached file lists no longer refer to the same entry. */
     stashFiles.clear();
     requestedFiles.clear();
-    if (!visibleEntries('stash').some(entry => entry.id === selectedEntry)) selectedEntry = '';
-    if (tab === 'stash') renderTab();
+    if (tab === 'stash') {
+      if (!visibleEntries('stash').some(entry => entry.id === selectedEntry)) selectedEntry = '';
+      renderEntries('stash');
+    }
   });
   on('stashFiles', message => {
     requestedFiles.delete(message.id);
     stashFiles.set(message.id, message.files);
     if (tab === 'stash') renderTab();
   });
-  on('showTab', message => switchTab(message.tab));
+  on('showTab', message => {
+    if (message.tab === 'shelf' && message.id) {
+      selectedEntry = message.id;
+      shelfFileId = '';
+      expandedEntries.add(message.id);
+    }
+    if (tab === message.tab) { persistFolders(); renderTab(); }
+    else switchTab(message.tab);
+  });
 
   /* buildCommit renders immediately; "ready" goes out once the handlers above can receive the answer. */
   buildCommit();

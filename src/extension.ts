@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { SharedDiffEditor, workingDiff } from './diff';
+import { emptyUri, SharedDiffEditor, workingDiff } from './diff';
+import { PartialFile } from './lineChanges';
+import { commitSelection } from './partialCommit';
 import { registerProjectSwitcher } from './projects';
 import { registerNavigation } from './navigation';
 import { ALL_BRANCHES, GitClient, errorText } from './git';
@@ -27,9 +29,14 @@ const EXPLORER_CONTAINER = 'workbench.view.explorer';
 const MAVEN_CONTAINER = 'workbench.view.extension.idea-habits-maven';
 const HISTORY_PAGE_SIZE = 150;
 const SHELF_SCHEME = 'idea-habits-shelf';
-type CompareGroup = { key: string; repoId: string; repoName: string; base: string; target: string; files: HistoryFile[] };
+type CompareGroup = { repoId: string; repoName: string; base: string; target: string; left: string; right: string; files: HistoryFile[] };
 const BRANCH_ACTIONS: BranchAction[] = ['checkout', 'newBranch', 'checkoutRebase', 'compare', 'rebaseCurrent', 'merge', 'update', 'push', 'rename', 'delete', 'workingTree'];
 type ChangeGroup = { repo: NativeRepository; files: Change[] };
+interface BufferedEdit {
+  repoId: string;
+  change?: Change;
+  savedVersion?: number;
+}
 let logger: vscode.OutputChannel;
 
 function log(text: string): void { logger?.appendLine(text); }
@@ -78,16 +85,19 @@ class Controller implements vscode.Disposable {
   private readonly historyView: View;
   private readonly git: GitClient;
   private readonly shelf: Shelf;
-  private readonly diff = new SharedDiffEditor();
+  private readonly diff: SharedDiffEditor;
   private readonly actions: GitActions;
   private readonly fileMenu: FileMenu;
   private readonly repos = new Map<string, NativeRepository>();
   private readonly states = new Map<string, RepoState>();
   private readonly subscriptions = new Map<string, vscode.Disposable>();
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly inFlight = new Map<string, Promise<void>>();
-  private readonly refreshAgain = new Set<string>();
   private readonly selected = new Set<string>();
+  private readonly partials = new Map<string, PartialFile>();
+  private readonly branchLists = new Map<string, Promise<Branch[]>>();
+  private readonly logPages = new Map<string, Map<string, Promise<Commit[]>>>();
+  private sentBranches?: Promise<Branch[]>[];
+  private readonly bufferedEdits = new Map<vscode.TextDocument, BufferedEdit>();
+  private readonly saveRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private draft: string;
   private recent: string[];
   private busy = false;
@@ -113,13 +123,37 @@ class Controller implements vscode.Disposable {
   constructor(private readonly context: vscode.ExtensionContext, private readonly api: GitApi,
     private readonly output: vscode.OutputChannel, private readonly layout: Layout) {
     this.git = new GitClient(api, output);
-    this.shelf = new Shelf(this.git);
+    this.diff = new SharedDiffEditor(context.extensionUri, {
+      get: (id, snapshot) => {
+        for (const state of this.viewStates()) {
+          const change = state.changes.find(file => file.id === id);
+          if (!change) continue;
+          const partial = this.partials.get(id);
+          const matches = partial && (!snapshot || partial.before === snapshot.before && partial.after === snapshot.after);
+          return { selected: this.selected.has(id), enabled: !this.busy && !change.conflict,
+            chunks: change.status === 'M' && !change.oldPath && change.index !== 'T' && change.working !== 'T', included: partial ? matches ? partial.included : [] : undefined };
+        }
+      },
+      set: (id, selected) => this.selectFiles([id], selected),
+      partial: (id, file) => { this.partials.set(id, file); this.selected.add(id); this.sendChanges(); }
+    });
+    this.shelf = new Shelf(this.git, () => this.repos.values());
     this.actions = new GitActions(this.git, text => output.appendLine(text));
     this.fileMenu = new FileMenu(api, this.git, this.actions, {
       draft: () => this.draft,
       refresh: () => this.refreshAll(),
       finish: (repos, notice) => this.finishGitAction(repos, notice),
-      openDiff: (left, right, title) => this.diff.open(left, right, title),
+      openDiff: (comparison, newTab) => this.diff.open(comparison, newTab),
+      commit: async (repo, file, message) => {
+        if (this.busy) throw new Error('已有提交正在进行。');
+        this.busy = true; this.sendChanges();
+        try {
+          const files = await this.filesToCommit({ repo, files: [file] });
+          await commitSelection(this.git, repo, files, this.partials, message, false);
+          this.selected.delete(file.id); this.partials.delete(file.id);
+        } finally { this.busy = false; this.sendChanges(); }
+      },
+      rollback: groups => this.rollback(groups),
       shelve: groups => this.shelve(groups),
       showStashTab: () => this.showStashTab(),
       showFileHistory: (repo, file) => this.showFileHistory(repo, file)
@@ -135,22 +169,27 @@ class Controller implements vscode.Disposable {
       vscode.window.registerWebviewViewProvider('ideaHabits.history', this.historyView, { webviewOptions: { retainContextWhenHidden: true } }),
       api.onDidOpenRepository(repo => this.addRepo(repo)),
       api.onDidCloseRepository(repo => this.removeRepo(repo)),
-      vscode.workspace.onDidSaveTextDocument(document => {
-        const repo = api.getRepository(document.uri);
-        if (repo) this.schedule(repo.rootUri.toString());
-      }),
+      vscode.workspace.onDidChangeTextDocument(event => void this.trackBuffer(event.document)),
+      vscode.workspace.onDidSaveTextDocument(document => this.scheduleSavedStatus(document)),
+      vscode.workspace.onDidCloseTextDocument(document => this.scheduleSavedStatus(document)),
       vscode.workspace.registerTextDocumentContentProvider('idea-habits-empty', { provideTextDocumentContent: () => '' }),
       vscode.workspace.registerTextDocumentContentProvider(SHELF_SCHEME, { provideTextDocumentContent: uri => this.shelfContent(uri) }),
       vscode.commands.registerCommand('ideaHabits.open', () => vscode.commands.executeCommand('ideaHabits.changes.focus')),
       vscode.commands.registerCommand('ideaHabits.log', () => this.toggleHistory()),
-      vscode.commands.registerCommand('ideaHabits.refresh', async () => { await this.refreshAll(); await this.loadHistory(); }),
+      vscode.commands.registerCommand('ideaHabits.diff.goToSource', () => this.diff.goToSource()),
+      vscode.commands.registerCommand('ideaHabits.refresh', async () => { await this.refreshAll(); await this.loadHistory(true); }),
       vscode.commands.registerCommand('ideaHabits.layout', () => this.layout.apply()),
       vscode.commands.registerCommand('ideaHabits.restoreLayout', () => this.layout.restore()),
       vscode.commands.registerCommand('ideaHabits.rollback', () => this.guard(() => this.rollback())),
       vscode.commands.registerCommand('ideaHabits.updateProject', () => this.guard(() => this.updateProject())),
-      /* IDEA's Git(G) menu in the Explorer / editor context menus: one command per entry, all on the file's repository. */
       ...FILE_ACTIONS.map(action => vscode.commands.registerCommand(`ideaHabits.gitFile.${action}`,
-        (uri?: vscode.Uri) => this.guard(() => this.explorerFileAction(action, uri))))
+        (target?: vscode.Uri | {webview?: string; changeId?: string}) => this.guard(async () => {
+          if (target && !(target instanceof vscode.Uri)) {
+            if (target.webview !== 'ideaHabits.changes') return;
+            const { repo, change } = this.findChange(target.changeId);
+            await this.fileMenu.run(action, repo, change.path, change);
+          } else await this.explorerFileAction(action, target);
+        })))
     );
     for (const repo of api.repositories) this.addRepo(repo);
   }
@@ -167,7 +206,8 @@ class Controller implements vscode.Disposable {
     const repo = this.api.getRepository(target);
     if (!repo) throw new Error('这个文件不在 Git 仓库中。');
     const file = path.relative(repo.rootUri.fsPath, target.fsPath).split(path.sep).join('/');
-    await this.fileMenu.run(action, repo, file);
+    const change = this.viewStates().find(state => state.id === repo.rootUri.toString())?.changes.find(item => item.path === file);
+    await this.fileMenu.run(action, repo, file, change);
   }
 
   private addRepo(repo: NativeRepository): void {
@@ -179,82 +219,149 @@ class Controller implements vscode.Disposable {
       return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
     })) return;
     this.repos.set(id, repo);
-    this.subscriptions.set(id, repo.state.onDidChange(() => this.schedule(id)));
-    void this.refreshRepo(id);
+    const listeners = [repo.state.onDidChange(() => this.acceptState(this.git.scmState(repo)))];
+    const subscription = new vscode.Disposable(() => listeners.forEach(listener => listener.dispose()));
+    this.subscriptions.set(id, subscription);
+    this.acceptState(this.git.scmState(repo));
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isDirty && this.api.getRepository(document.uri)?.rootUri.toString() === id) void this.trackBuffer(document);
+    }
+    void this.git.run(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).then(directory => {
+      if (this.subscriptions.get(id) !== subscription || this.disposed) return;
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory.trimEnd()), '{config,packed-refs,refs/**}'));
+      const invalidate = () => { this.invalidateHistory(id); if (!this.historyRepo || this.historyRepo === id) this.queueHistory(); };
+      listeners.push(watcher, watcher.onDidChange(invalidate), watcher.onDidCreate(invalidate), watcher.onDidDelete(invalidate));
+    }, error => this.output.appendLine(errorText(error)));
   }
 
   private removeRepo(repo: NativeRepository): void {
     const id = repo.rootUri.toString();
+    for (const [document, edit] of this.bufferedEdits) {
+      if (edit.repoId === id) this.bufferedEdits.delete(document);
+    }
+    clearTimeout(this.saveRefreshTimers.get(id));
+    this.saveRefreshTimers.delete(id);
     this.subscriptions.get(id)?.dispose();
     this.subscriptions.delete(id);
     this.repos.delete(id);
     this.states.delete(id);
-    const timer = this.timers.get(id);
-    if (timer) clearTimeout(timer);
-    this.timers.delete(id);
+    this.branchLists.delete(id);
+    this.logPages.delete(id);
     if (this.historyRepo === id) { this.historyRepo = ''; }
     this.pruneSelection();
     this.sendChanges();
     this.queueHistory();
   }
 
-  private schedule(id: string): void {
-    const timer = this.timers.get(id);
-    if (timer) clearTimeout(timer);
-    this.timers.set(id, setTimeout(() => {
-      this.timers.delete(id);
-      void this.refreshRepo(id);
-    }, 180));
-  }
-
-  private async refreshRepo(id: string): Promise<void> {
-    if (this.inFlight.has(id)) { this.refreshAgain.add(id); return this.inFlight.get(id); }
-    const repo = this.repos.get(id);
-    if (!repo || this.disposed) return;
-    const task = (async () => {
-      const previousHead = this.states.get(id)?.head;
-      try {
-        const state = await this.git.readState(repo);
-        if (!this.repos.has(id) || this.disposed) return;
-        this.states.set(id, state);
-        if (previousHead !== state.head) this.queueHistory();
-      } catch (error) {
-        this.states.set(id, {
-          id, name: path.basename(repo.rootUri.fsPath), branch: repo.state.HEAD?.name || '',
-          changes: [], error: errorText(error)
-        });
-      }
-      this.pruneSelection();
-      this.sendChanges();
-    })();
-    this.inFlight.set(id, task);
-    try { await task; }
-    finally {
-      this.inFlight.delete(id);
-      if (this.refreshAgain.delete(id) && !this.disposed) this.schedule(id);
+  private async trackBuffer(document: vscode.TextDocument): Promise<void> {
+    if (document.uri.scheme !== 'file') return;
+    if (!document.isDirty) return this.scheduleSavedStatus(document);
+    const previous = this.bufferedEdits.get(document);
+    if (previous) {
+      previous.savedVersion = undefined;
+      return;
     }
+    const repo = this.api.getRepository(document.uri);
+    if (!repo || !this.repos.has(repo.rootUri.toString())) return;
+    const repoId = repo.rootUri.toString();
+    const file = path.relative(repo.rootUri.fsPath, document.uri.fsPath).split(path.sep).join('/');
+    const id = JSON.stringify([repoId, file]);
+    const edit: BufferedEdit = { repoId };
+    this.bufferedEdits.set(document, edit);
+    const diskChange = this.states.get(repoId)?.changes.find(change => change.id === id);
+    if (diskChange && diskChange.status !== 'M') return;
+    if (!diskChange && !await this.git.inHead(repo, file)) return;
+    if (this.bufferedEdits.get(document) !== edit) return;
+    edit.change = { id, repoId, path: file, status: 'M', index: ' ', working: 'M', conflict: false, untracked: false };
+    if (!this.states.get(repoId)?.changes.some(change => change.id === id)) this.sendChanges();
   }
 
-  private async refreshAll(): Promise<void> { await Promise.all([...this.repos.keys()].map(id => this.refreshRepo(id))); }
+  private scheduleSavedStatus(document: vscode.TextDocument): void {
+    const edit = this.bufferedEdits.get(document);
+    if (!edit || edit.savedVersion === document.version || (document.isDirty && !document.isClosed)) return;
+    edit.savedVersion = document.version;
+    const repo = this.repos.get(edit.repoId)!;
+    clearTimeout(this.saveRefreshTimers.get(edit.repoId));
+    this.saveRefreshTimers.set(edit.repoId, setTimeout(() => {
+      void this.refreshRepo(repo).catch(error => this.output.appendLine(`Git 状态刷新失败 · ${errorText(error)}`));
+    }, 150));
+  }
+
+  private async refreshRepo(repo: NativeRepository): Promise<void> {
+    const id = repo.rootUri.toString();
+    clearTimeout(this.saveRefreshTimers.get(id));
+    this.saveRefreshTimers.delete(id);
+    const saved = [...this.bufferedEdits].filter(([, edit]) => edit.repoId === id && edit.savedVersion !== undefined)
+      .map(([document, edit]) => ({ document, edit, version: edit.savedVersion }));
+    await repo.status();
+    if (!saved.length || this.disposed || this.repos.get(id) !== repo) return;
+    const state = this.git.scmState(repo);
+    const diskIds = new Set(state.changes.map(change => change.id));
+    let removed = false;
+    for (const { document, edit, version } of saved) {
+      if (this.bufferedEdits.get(document) !== edit || edit.savedVersion !== version) continue;
+      this.bufferedEdits.delete(document);
+      if (edit.change && !diskIds.has(edit.change.id)) removed = true;
+    }
+    this.acceptState(state, removed);
+  }
+
+  private acceptState(state: RepoState, removedBuffer = false): void {
+    if (this.disposed || !this.repos.has(state.id)) return;
+    const previous = this.states.get(state.id);
+    if (!previous || previous.head !== state.head || previous.branch !== state.branch) {
+      this.invalidateHistory(state.id);
+      this.queueHistory();
+    } else if (!removedBuffer && JSON.stringify(previous.changes) === JSON.stringify(state.changes)) return;
+    this.states.set(state.id, state);
+    this.pruneSelection();
+    this.sendChanges();
+  }
+
+  private invalidateHistory(id: string): void { this.branchLists.delete(id); this.logPages.delete(id); }
+
+  private async refreshAll(): Promise<void> { await Promise.all([...this.repos.values()].map(repo => this.refreshRepo(repo))); }
+
+  private viewStates(): RepoState[] {
+    return [...this.states.values()].map(state => {
+      const files = new Map(state.changes.map(change => [change.id, change]));
+      for (const { change } of this.bufferedEdits.values()) {
+        if (change?.repoId === state.id && !files.has(change.id)) files.set(change.id, change);
+      }
+      return { ...state, changes: [...files.values()] };
+    });
+  }
 
   private pruneSelection(): void {
-    const valid = new Set([...this.states.values()].flatMap(repo => repo.changes.map(change => change.id)));
-    for (const id of this.selected) if (!valid.has(id)) this.selected.delete(id);
+    const valid = new Set(this.viewStates().flatMap(repo => repo.changes.map(change => change.id)));
+    if (!this.busy) for (const id of this.selected) if (!valid.has(id)) { this.selected.delete(id); this.partials.delete(id); }
   }
 
   private sendChanges(): void {
+    this.diff.updateSelection();
     this.commitView.post({
-      type: 'changes', repos: [...this.states.values()], selected: [...this.selected],
+      type: 'changes', repos: this.viewStates(), selected: [...this.selected], partial: [...this.partials.keys()],
       draft: this.draft, recent: this.recent, busy: this.busy, notice: this.notice,
       discovering: this.states.size < this.repos.size
     });
+  }
+
+  private selectFiles(ids: unknown[], selected: boolean): void {
+    if (this.busy) return;
+    for (const id of ids) {
+      const { change } = this.findChange(id);
+      if (change.conflict) continue;
+      this.partials.delete(change.id);
+      if (selected) this.selected.add(change.id); else this.selected.delete(change.id);
+    }
+    this.sendChanges();
   }
 
   private async ready(kind: ViewKind): Promise<void> {
     log(`webview ready: ${kind}`);
     /* Our own view lives in the Source Control container: whenever it is shown, that container is the active one,
      * which is the only moment the native views can be hidden. */
-    if (kind === 'commit') { this.sendChanges(); this.layout.hideNative(); await this.refreshAll(); }
+    if (kind === 'commit') { this.sendChanges(); this.layout.hideNative(); }
     else await this.loadHistory();
   }
 
@@ -269,27 +376,53 @@ class Controller implements vscode.Disposable {
     this.logTimer = setTimeout(() => void this.loadHistory(), 400);
   }
 
-  private async loadHistory(): Promise<void> {
+  private async loadHistory(force = false): Promise<void> {
     if (!this.historyView.view?.visible) return;
     const request = ++this.historyRequest;
+    const { historyRef: ref, historyPath: file, historyLimit: limit } = this;
     this.historyView.describe('Log', this.historyPath ? `${this.scopeLabel()} · ${path.basename(this.historyPath)}` : this.scopeLabel());
     this.historyView.post({ type: 'historyBusy', busy: true });
     try {
       const repos = [...this.repos.entries()].filter(([id]) => !this.historyRepo || id === this.historyRepo);
-      const perRepo = await Promise.all(repos.map(async ([id, repo]) => {
-        const branches = (await this.git.branches(repo)).map(branch => ({ ...branch, repoId: id }));
-        const inScope = !this.historyRef || this.historyRef === ALL_BRANCHES || branches.some(branch => branch.ref === this.historyRef);
-        const commits = inScope ? await this.git.log(repo, this.historyRef, this.historyLimit, this.historyPath ? [this.historyPath] : undefined) : [];
-        return { commits, branches };
+      const sources = repos.map(([id, repo]) => {
+        if (force) this.invalidateHistory(id);
+        let source = this.branchLists.get(id);
+        if (!source) {
+          source = this.git.branches(repo);
+          this.branchLists.set(id, source);
+          void source.catch(() => { if (this.branchLists.get(id) === source) this.branchLists.delete(id); });
+        }
+        return source;
+      });
+      const perRepo = await Promise.all(repos.map(async ([id, repo], index) => {
+        const branches = await sources[index];
+        if (request !== this.historyRequest) return { commits: [], hasMore: false, branches };
+        const inScope = !ref || ref === ALL_BRANCHES || branches.some(branch => branch.ref === ref);
+        if (!inScope) return { commits: [], hasMore: false, branches };
+        const pages = this.logPages.get(id) ?? new Map<string, Promise<Commit[]>>();
+        this.logPages.set(id, pages);
+        const key = JSON.stringify([ref, file, limit]);
+        let pending = pages.get(key);
+        if (!pending) {
+          pending = this.git.log(repo, ref, limit + 1, file ? [file] : undefined);
+          if (pages.size >= 12) pages.delete(pages.keys().next().value!);
+          pages.set(key, pending);
+          void pending.catch(() => { if (pages.get(key) === pending) pages.delete(key); });
+        }
+        const page = await pending;
+        return { commits: page.slice(0, limit), hasMore: page.length > limit, branches };
       }));
       if (request !== this.historyRequest || this.disposed) return;
       this.commits = mergeLogs(perRepo.map(repo => repo.commits));
       this.branches = perRepo.flatMap(repo => repo.branches);
-      this.historyDetail = undefined;
+      if (!this.commits.some(commit => commit.key === this.historyDetail?.key)) this.historyDetail = undefined;
+      this.compare = undefined;
+      const changed = !this.sentBranches || sources.length !== this.sentBranches.length || sources.some((source, index) => source !== this.sentBranches![index]);
+      this.sentBranches = sources;
       this.historyView.post({
-        type: 'history', commits: this.commits, branches: this.branches,
+        type: 'history', commits: this.commits, ...(changed ? { branches: this.branches } : {}),
         repos: [...this.states.values()].map(({ id, name, branch }) => ({ id, name, branch })),
-        repoId: this.historyRepo, ref: this.historyRef, path: this.historyPath, limit: this.historyLimit, columns: this.historyColumns, favorites: this.favorites
+        repoId: this.historyRepo, ref: this.historyRef, path: this.historyPath, hasMore: perRepo.some(group => group.hasMore), columns: this.historyColumns, favorites: this.favorites
       });
     } catch (error) {
       if (request === this.historyRequest) this.historyView.post({ type: 'historyError', message: errorText(error) });
@@ -328,13 +461,20 @@ class Controller implements vscode.Disposable {
     const icons = { local: '$(git-branch)', remote: '$(cloud)', tag: '$(tag)' };
     const labels = { local: '本地分支', remote: '远程分支', tag: '标签' };
     for (const kind of order) {
-      const entries = [...grouped.entries()].filter(([, entry]) => entry.kind === kind).sort((a, b) => a[0].localeCompare(b[0]));
+      const rank = (ref: string, current: boolean) => {
+        if (ref === 'refs/heads/master') return 0;
+        if (current) return 1;
+        const name = ref.replace(/^refs\/(heads|remotes|tags)\//, '');
+        return this.favorites.includes(`${kind}:${name}`) ? 2 : 3;
+      };
+      const entries = [...grouped.entries()].filter(([, entry]) => entry.kind === kind).sort(([left, leftEntry], [right, rightEntry]) =>
+        rank(left, leftEntry.current) - rank(right, rightEntry.current) || left.localeCompare(right, undefined, { sensitivity: 'base', numeric: true }));
       if (!entries.length) continue;
       items.push({ label: labels[kind], kind: vscode.QuickPickItemKind.Separator } as Pick);
       for (const [ref, entry] of entries) {
         const name = ref.replace(/^refs\/(heads|remotes|tags)\//, '');
         items.push({
-          label: `${icons[kind]} ${name}${entry.current ? '  (当前)' : ''}`,
+          label: `${entry.current || ref === 'refs/heads/master' ? '$(tag)' : icons[kind]} ${name}${entry.current ? '  (当前)' : ''}`,
           description: entry.repos.join('、'), ref
         });
       }
@@ -354,14 +494,14 @@ class Controller implements vscode.Disposable {
     for (const { repo, branch } of refs) {
       const current = repo.state.HEAD?.name;
       if (!current) continue;
-      const files = await this.git.changesBetween(repo, current, branch.name);
+      const diff = await this.git.changesBetween(repo, 'HEAD', branch.ref);
       groups.push({
-        key: JSON.stringify([repo.rootUri.toString(), current, branch.name]), repoId: repo.rootUri.toString(),
-        repoName: path.basename(repo.rootUri.fsPath), base: current, target: branch.name, files
+        repoId: repo.rootUri.toString(), repoName: path.basename(repo.rootUri.fsPath), base: current, target: branch.name, ...diff
       });
     }
     if (!groups.length) throw new Error('仓库处于分离 HEAD，没有可比较的当前分支。');
     this.compare = { title: `${refs[0].branch.name} ↔ 当前分支`, groups };
+    ++this.detailRequest;
     this.historyDetail = undefined;
     this.historyView.post({ type: 'compare', ...this.compare });
   }
@@ -371,11 +511,11 @@ class Controller implements vscode.Disposable {
       const file = group.files.find(item => item.id === id);
       const repo = this.repos.get(group.repoId);
       if (!file || !repo) continue;
-      const empty = vscode.Uri.from({ scheme: 'idea-habits-empty', path: '/' + path.basename(file.path) });
-      const left = file.status === 'A' ? empty : this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), group.base);
-      const right = file.status === 'D' ? empty : this.api.toGitUri(this.git.fileUri(repo, file.path), group.target);
-      await this.diff.open(left, right,
-        `${path.basename(file.path)} · ${group.repoName}（${group.base} ↔ ${group.target}）`);
+      const empty = emptyUri(file.path);
+      const source = this.git.fileUri(repo, file.path);
+      const left = file.status === 'A' ? empty : this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), group.left);
+      const right = file.status === 'D' ? empty : this.api.toGitUri(source, group.right);
+      await this.diff.open({ left, right, source, title: `${path.basename(file.path)} · ${group.repoName}（${group.base} ↔ ${group.target}）` });
       return;
     }
     throw new Error('文件状态已变化，请刷新后重新选择。');
@@ -384,8 +524,8 @@ class Controller implements vscode.Disposable {
   private async finishGitAction(repos: NativeRepository[], notice: string | undefined): Promise<void> {
     if (!notice) return;
     if (notice === '已取消。') return;
+    for (const repo of repos) this.invalidateHistory(repo.rootUri.toString());
     await Promise.all(repos.map(repo => repo.status()));
-    await this.refreshAll();
     this.compare = undefined;
     await this.loadHistory();
     await vscode.window.showInformationMessage(`Git：${notice}`);
@@ -406,7 +546,7 @@ class Controller implements vscode.Disposable {
     const action = data.action as BranchAction;
     const ref = typeof data.ref === 'string' ? data.ref : '';
     if (!BRANCH_ACTIONS.includes(action) || !ref.startsWith('refs/')) return;
-    const refs: RefRepo[] = this.branches.filter(branch => branch.ref === ref).flatMap(branch => {
+    const refs: RefRepo[] = this.branches.filter(branch => branch.ref === ref && (!this.historyRepo || branch.repoId === this.historyRepo)).flatMap(branch => {
       const repo = this.repos.get(branch.repoId);
       return repo ? [{ repo, branch }] : [];
     });
@@ -427,7 +567,7 @@ class Controller implements vscode.Disposable {
 
   private findChange(id: unknown): { repo: NativeRepository; change: Change } {
     if (typeof id !== 'string') throw new Error('请选择一个文件。');
-    for (const state of this.states.values()) {
+    for (const state of this.viewStates()) {
       const change = state.changes.find(item => item.id === id);
       const repo = this.repos.get(state.id);
       if (change && repo) return { repo, change };
@@ -441,8 +581,7 @@ class Controller implements vscode.Disposable {
       await vscode.commands.executeCommand('vscode.open', this.git.fileUri(repo, change.path), { preview: true });
       return;
     }
-    const { left, right, title } = workingDiff(this.api, this.git, repo, change);
-    await this.diff.open(left, right, title);
+    await this.diff.open(workingDiff(this.api, this.git, repo, change));
   }
 
   private async openHistoryFile(id: unknown): Promise<void> {
@@ -451,12 +590,21 @@ class Controller implements vscode.Disposable {
     const commit = this.commits.find(item => item.key === detail?.key);
     const repo = commit && this.repos.get(commit.repoId);
     if (!detail || !file || !commit || !repo) throw new Error('请先选中一条提交。');
-    const empty = vscode.Uri.from({ scheme: 'idea-habits-empty', path: '/' + path.basename(file.path) });
-    const left = file.status === 'A' || !commit.parents.length ? empty :
-      this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), commit.parents[0]);
-    const right = file.status === 'D' ? empty : this.api.toGitUri(this.git.fileUri(repo, file.path), commit.hash);
-    await this.diff.open(left, right,
-      `${path.basename(file.path)} · ${commit.hash.slice(0, 7)}`);
+    const empty = emptyUri(file.path);
+    const source = this.git.fileUri(repo, file.path);
+    const left = file.status === 'A' || !detail.parent ? empty :
+      this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), detail.parent);
+    const right = file.status === 'D' ? empty : this.api.toGitUri(source, commit.hash);
+    await this.diff.open({ left, right, source, title: `${path.basename(file.path)} · ${commit.hash.slice(0, 7)}` });
+  }
+
+  private async filesToCommit(group: ChangeGroup): Promise<Change[]> {
+    await this.git.saveChanges(group.repo, group.files);
+    const selected = new Set(group.files.map(file => file.id));
+    const files = (await this.git.readState(group.repo)).changes.filter(file => selected.has(file.id));
+    if (files.length !== selected.size) throw new Error('所选文件的状态已变化，请重新勾选。');
+    if (files.some(file => file.conflict)) throw new Error('所选文件存在合并冲突，请先解决。');
+    return files;
   }
 
   private async doCommit(push: boolean, amend: boolean): Promise<void> {
@@ -469,9 +617,7 @@ class Controller implements vscode.Disposable {
     this.sendChanges();
     const completed: NativeRepository[] = [];
     try {
-      await vscode.workspace.saveAll(false);
-      await this.refreshAll();
-      const groups = [...this.states.values()].map(state => ({
+      const groups = this.viewStates().map(state => ({
         repo: this.repos.get(state.id)!,
         files: state.changes.filter(file => this.selected.has(file.id))
       })).filter(group => group.files.length);
@@ -487,9 +633,10 @@ class Controller implements vscode.Disposable {
         const name = path.basename(group.repo.rootUri.fsPath);
         this.notice = `正在提交 ${name}…`;
         this.sendChanges();
-        await this.git.commit(group.repo, group.files, message, amend);
+        const files = await this.filesToCommit(group);
+        await commitSelection(this.git, group.repo, files, this.partials, message, amend);
         completed.push(group.repo);
-        for (const file of group.files) this.selected.delete(file.id);
+        for (const file of group.files) { this.selected.delete(file.id); this.partials.delete(file.id); }
       }
       this.recent = [message, ...this.recent.filter(item => item !== message)].slice(0, 20);
       this.draft = '';
@@ -507,6 +654,7 @@ class Controller implements vscode.Disposable {
     } finally {
       this.busy = false;
       await this.refreshAll();
+      this.pruneSelection();
       this.sendChanges();
       this.queueHistory();
     }
@@ -534,12 +682,12 @@ class Controller implements vscode.Disposable {
   }
 
   /* Checked files of the Commit tab; conflicts are never touched by rollback, stash or shelve. */
-  private selectedChanges(onlySelected = true): ChangeGroup[] {
+  private selectedChanges(selection: ReadonlySet<string> | 'all' = this.selected): ChangeGroup[] {
     const groups: ChangeGroup[] = [];
-    for (const state of this.states.values()) {
+    for (const state of this.viewStates()) {
       const repo = this.repos.get(state.id);
       if (!repo) continue;
-      const files = state.changes.filter(file => !file.conflict && (!onlySelected || this.selected.has(file.id)));
+      const files = state.changes.filter(file => !file.conflict && (selection === 'all' || selection.has(file.id)));
       if (files.length) groups.push({ repo, files });
     }
     return groups;
@@ -550,30 +698,39 @@ class Controller implements vscode.Disposable {
   }
 
   /* IDEA Commit toolbar "Rollback". */
-  private async rollback(): Promise<void> {
-    const groups = this.selectedChanges();
-    if (!groups.length) throw new Error('请先勾选要回滚的文件。');
+  private async rollback(groups = this.selectedChanges()): Promise<void> {
+    if (this.busy) return;
+    if (!groups.length) {
+      const files = this.selectedChanges('all').flatMap(group => group.files.map(file => ({
+        label: file.path, description: repoName(group.repo), id: file.id
+      })));
+      if (!files.length) return;
+      const picked = await vscode.window.showQuickPick(files, { title: '回滚改动', placeHolder: '选择要回滚的文件', canPickMany: true });
+      if (!picked?.length) return;
+      groups = this.selectedChanges(new Set(picked.map(item => item.id)));
+      if (!groups.length) return;
+    }
     const total = groups.reduce((count, group) => count + group.files.length, 0);
     const untracked = groups.reduce((count, group) => count + group.files.filter(file => file.untracked).length, 0);
+    if (groups.some(group => group.files.some(file => this.partials.has(file.id)))) throw new Error('要还原已勾选的部分改动，请在差异窗口点击对应片段的还原箭头。');
     const confirmed = await vscode.window.showWarningMessage(`回滚 ${total} 个文件的改动？`, {
       modal: true,
-      detail: `${groups.map(group => repoName(group.repo)).join('、')}${untracked ? `\n其中 ${untracked} 个未版本控制的文件将被删除。` : ''}\n此操作无法撤销。`
+      detail: `${total === 1 ? groups[0].files[0].path : groups.map(group => repoName(group.repo)).join('、')}${untracked ? `\n其中 ${untracked} 个未版本控制的文件将被删除。` : ''}\n此操作无法撤销。`
     }, '回滚');
-    if (confirmed !== '回滚') return;
-    for (const group of groups) await this.git.restore(group.repo, group.files);
-    await this.refreshAll();
-    await vscode.window.showInformationMessage(`已回滚 ${total} 个文件`);
-  }
-
-  /* IDEA Commit toolbar "Add to VCS". */
-  private async addFiles(): Promise<void> {
-    const groups = this.selectedChanges()
-      .map(group => ({ repo: group.repo, files: group.files.filter(file => file.untracked) }))
-      .filter(group => group.files.length);
-    if (!groups.length) throw new Error('请先勾选未版本控制的文件。');
-    for (const group of groups) await this.git.add(group.repo, group.files);
-    await this.refreshAll();
-    await vscode.window.showInformationMessage(`已添加 ${groups.reduce((count, group) => count + group.files.length, 0)} 个文件到版本控制`);
+    if (confirmed !== '回滚' || this.busy) return;
+    this.busy = true;
+    this.sendChanges();
+    try {
+      for (const group of groups) {
+        await this.git.saveChanges(group.repo, group.files);
+        await this.git.restore(group.repo, group.files);
+      }
+      void vscode.window.showInformationMessage(`已回滚 ${total} 个文件`);
+    } finally {
+      this.busy = false;
+      await this.refreshAll();
+      this.sendChanges();
+    }
   }
 
   /* IDEA "Update Project" dialog: update type, and whether local changes are stashed around the pull. */
@@ -592,6 +749,7 @@ class Controller implements vscode.Disposable {
     for (const repo of repos) {
       try { notes.push(`${repoName(repo)}：${await this.git.update(repo, mode.mode, mode.stash)}`); }
       catch (error) { notes.push(`${repoName(repo)}：${errorText(error).split('\n')[0]}`); }
+      this.invalidateHistory(repo.rootUri.toString());
     }
     await this.refreshAll();
     this.compare = undefined;
@@ -599,22 +757,30 @@ class Controller implements vscode.Disposable {
     await vscode.window.showInformationMessage(notes.join('\n'), { modal: true });
   }
 
-  /* IDEA "Shelve": the given files (the checked ones, or everything) become a patch under .idea/shelf. */
-  private async shelve(groups: ChangeGroup[] = []): Promise<void> {
-    if (!groups.length) groups = this.selectedChanges().length ? this.selectedChanges() : this.selectedChanges(false);
-    if (!groups.length) throw new Error('没有可搁置的改动。');
-    const now = new Date();
-    const title = await vscode.window.showInputBox({
-      title: '搁置更改', prompt: '搁置列表的名称。改动保存为 .idea/shelf 下的补丁，IntelliJ IDEA 也能看到。',
-      value: firstLine(this.draft) || `搁置的更改 ${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`, ignoreFocusOut: true
-    });
-    if (!title?.trim()) return;
-    for (const group of groups) await this.shelf.shelve(group.repo, group.files, title.trim());
-    await this.refreshAll();
+  private async shelve(groups: ChangeGroup[], silently = false): Promise<void> {
+    if (this.busy) return;
+    if (!groups.length) throw new Error('请选择要搁置的改动。');
+    if (groups.some(group => group.files.some(file => this.partials.has(file.id)))) throw new Error('搁置按文件保存。请在提交面板勾选整个文件后再搁置。');
+    this.busy = true;
     this.sendChanges();
-    await this.sendShelves();
-    this.commitView.post({ type: 'showTab', tab: 'shelf' });
-    await vscode.window.showInformationMessage(`已搁置 ${groups.map(group => repoName(group.repo)).join('、')} 的更改：${title.trim()}`);
+    let created: ShelvedChangeList | undefined;
+    try {
+      const title = silently ? 'Changes' : (await vscode.window.showInputBox({
+        title: '搁置更改', prompt: '搁置列表的名称', value: firstLine(this.draft) || 'Changes', ignoreFocusOut: true
+      }))?.trim();
+      if (!title) return;
+      for (const group of groups) {
+        await this.git.saveChanges(group.repo, group.files);
+        created = await this.shelf.shelve(group.repo, group.files, title);
+        for (const file of group.files) { this.selected.delete(file.id); this.partials.delete(file.id); }
+      }
+    } finally {
+      this.busy = false;
+      await this.refreshAll();
+      this.sendChanges();
+      await this.sendShelves();
+      if (created) this.commitView.post({ type: 'showTab', tab: 'shelf', id: created.id });
+    }
   }
 
   /* IDEA "Unstash Changes": the 贮藏 tab lists what the repository has stashed. */
@@ -643,7 +809,6 @@ class Controller implements vscode.Disposable {
       if (entries.length) groups.push({ id: repo.rootUri.toString(), name: repoName(repo), entries });
     }
     this.shelves = groups.flatMap(group => group.entries);
-    this.shelf.invalidate();
     this.commitView.post({ type: 'shelf', repos: groups });
   }
 
@@ -674,17 +839,27 @@ class Controller implements vscode.Disposable {
   }
 
   private async shelfAction(data: Record<string, unknown>): Promise<void> {
-    const { repo, list } = this.findShelf(data.id);
     const action = data.action;
+    if (action === 'importPatch') { await this.importShelf(data.id); return; }
+    const { repo, list } = this.findShelf(data.id);
+    const fileId = typeof data.fileId === 'string' ? data.fileId : undefined;
+    const selected = fileId === undefined ? undefined : list.files.find(file => file.id === fileId);
+    if (data.fileId !== undefined && !selected) throw new Error('所选文件已变化，请重新选择。');
     if (action === 'unshelve' || action === 'unshelveDelete') {
-      const result = await this.shelf.unshelve(repo, list);
-      if (action === 'unshelveDelete' && result === 'applied') await this.shelf.recycle(repo, list);
-      await this.refreshAll();
+      if (this.busy || (fileId && action === 'unshelveDelete')) return;
+      this.busy = true;
       this.sendChanges();
-      await this.sendShelves();
-      await vscode.window.showInformationMessage(result === 'conflicts' ?
-        `已取消搁置「${list.name}」，但存在冲突，请在文件中解决冲突标记。` :
-        `已取消搁置「${list.name}」${action === 'unshelveDelete' ? '，搁置列表已删除' : ''}`);
+      try {
+        const result = await this.shelf.unshelve(repo, list, fileId);
+        if (action === 'unshelveDelete' && result === 'applied') await this.shelf.recycle(repo, list);
+        const target = selected?.path ?? list.name;
+        void vscode.window.showInformationMessage(result === 'conflicts' ? `应用「${target}」时遇到冲突，搁置仍保留。` : `已取消搁置「${target}」`);
+      } finally {
+        this.busy = false;
+        await this.refreshAll();
+        this.sendChanges();
+        await this.sendShelves();
+      }
     } else if (action === 'delete') {
       if (!await this.confirmAction(`删除搁置列表「${list.name}」？`, repo, '删除')) return;
       await this.shelf.recycle(repo, list);
@@ -701,26 +876,50 @@ class Controller implements vscode.Disposable {
       if (!title?.trim() || title.trim() === list.name) return;
       await this.shelf.rename(repo, list, title.trim());
       await this.sendShelves();
-    } else if (action === 'openFile') {
-      const file = list.files.find(item => item.id === data.fileId);
-      if (!file) throw new Error('文件列表已变化，请刷新后重试。');
-      const empty = vscode.Uri.from({ scheme: 'idea-habits-empty', path: '/' + path.basename(file.path) });
-      const left = file.status === 'A' ? empty : this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), 'HEAD');
-      const right = file.status === 'D' ? empty : vscode.Uri.from({
-        scheme: SHELF_SCHEME, path: '/shelf',
-        query: `repo=${encodeURIComponent(list.repoId)}&list=${encodeURIComponent(list.fileName)}&file=${encodeURIComponent(file.path)}`
-      });
-      await this.diff.open(left, right, `${path.basename(file.path)} · ${list.name}（搁置）`);
+    } else if (action === 'copyPatch' || action === 'exportPatch') {
+      const patch = await this.shelf.exportPatch(repo, list, fileId);
+      if (action === 'copyPatch') { await vscode.env.clipboard.writeText(patch.toString('utf8')); return; }
+      const name = path.basename(selected?.path ?? list.fileName, path.extname(selected?.path ?? list.fileName));
+      const uri = await vscode.window.showSaveDialog({ title: '从搁置创建补丁', defaultUri: vscode.Uri.joinPath(repo.rootUri, `${name}.patch`), filters: { Patch: ['patch', 'diff'] } });
+      if (uri) await vscode.workspace.fs.writeFile(uri, patch);
+    } else if (action === 'openFile' || action === 'diffNewTab' || action === 'compareLocal') {
+      const file = selected ?? (list.files.length === 1 ? list.files[0] : (await vscode.window.showQuickPick(
+        list.files.map(item => ({ label: item.path, file: item })), { title: `选择要比较的文件 · ${list.name}` }))?.file);
+      if (!file) return;
+      const version = (side: 'before' | 'after') => vscode.Uri.from({ scheme: SHELF_SCHEME, path: '/' + path.basename(file.path),
+        query: JSON.stringify({ id: list.id, fileId: file.id, side }) });
+      const empty = emptyUri(file.path);
+      const source = this.shelf.workingFile(repo, file);
+      const shelved = file.status === 'D' ? empty : version('after');
+      let left = file.status === 'A' ? empty : version('before');
+      let right = shelved;
+      if (action === 'compareLocal') {
+        left = shelved;
+        try { await vscode.workspace.fs.stat(source); right = source; }
+        catch (error) { if (!(error instanceof vscode.FileSystemError) || error.code !== 'FileNotFound') throw error; right = empty; }
+      }
+      const title = `${path.basename(file.path)} · ${list.name}${action === 'compareLocal' ? ' ↔ 本地' : '（搁置）'}`;
+      await this.diff.open({ left, right, source, title }, action === 'diffNewTab');
     }
   }
 
   private async shelfContent(uri: vscode.Uri): Promise<string> {
-    const query = new URL(uri.toString()).searchParams;
-    const repoId = query.get('repo') ?? '';
-    const list = this.shelves.find(item => item.id === JSON.stringify([repoId, query.get('list')]));
-    const repo = this.repos.get(repoId);
-    if (!list || !repo) return '';
-    return (await this.shelf.contents(repo, list)).get(query.get('file') ?? '') ?? '';
+    const { id, fileId, side } = JSON.parse(uri.query);
+    const { repo, list } = this.findShelf(id);
+    const versions = await this.shelf.versions(repo, list, fileId);
+    return side === 'before' ? versions.before : versions.after;
+  }
+
+  private async importShelf(id: unknown): Promise<void> {
+    const repos = [...this.repos.values()];
+    const repo = id ? this.findShelf(id).repo : repos.length === 1 ? repos[0] : (await vscode.window.showQuickPick(
+      repos.map(item => ({ label: repoName(item), repo: item })), { title: '将补丁导入哪个仓库的 Shelf？' }))?.repo;
+    if (!repo) return;
+    const [uri] = await vscode.window.showOpenDialog({ title: '导入补丁到 Shelf', canSelectMany: false, filters: { Patch: ['patch', 'diff'] } }) ?? [];
+    if (!uri) return;
+    const list = await this.shelf.store(repo, Buffer.from(await vscode.workspace.fs.readFile(uri)), path.basename(uri.fsPath, path.extname(uri.fsPath)));
+    await this.sendShelves();
+    this.commitView.post({ type: 'showTab', tab: 'shelf', id: list.id });
   }
 
   private async stashAction(data: Record<string, unknown>): Promise<void> {
@@ -742,18 +941,19 @@ class Controller implements vscode.Disposable {
     } else if (action === 'openFile') {
       const file = (await this.git.stashFiles(repo, entry)).find(item => item.id === data.fileId);
       if (!file) throw new Error('文件列表已变化，请刷新后重试。');
-      const empty = vscode.Uri.from({ scheme: 'idea-habits-empty', path: '/' + path.basename(file.path) });
+      const empty = emptyUri(file.path);
+      const source = this.git.fileUri(repo, file.path);
       const left = file.status === 'A' || file.untracked ? empty :
         this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), `${entry.ref}^`);
       const right = file.status === 'D' ? empty :
-        this.api.toGitUri(this.git.fileUri(repo, file.path), file.untracked ? `${entry.ref}^3` : entry.ref);
-      await this.diff.open(left, right, `${path.basename(file.path)} · ${entry.ref}（贮藏）`);
+        this.api.toGitUri(source, file.untracked ? `${entry.ref}^3` : entry.ref);
+      await this.diff.open({ left, right, source, title: `${path.basename(file.path)} · ${entry.ref}（贮藏）` });
     }
   }
 
   private async createStash(): Promise<void> {
     const selected = this.selectedChanges();
-    const groups = selected.length ? selected : this.selectedChanges(false);
+    const groups = this.selectedChanges('all').filter(group => !selected.length || selected.some(entry => entry.repo === group.repo));
     if (!groups.length) throw new Error('没有可贮藏的改动。');
     const branches = [...new Set(groups.map(group => group.repo.state.HEAD?.name).filter((name): name is string => !!name))];
     const message = await vscode.window.showInputBox({
@@ -769,55 +969,50 @@ class Controller implements vscode.Disposable {
       ] : []
     ], { title: '创建贮藏 · 范围', placeHolder: '选择要贮藏的改动' });
     if (!scope) return;
-    for (const group of groups) {
-      const files = scope.picked && selected.length ? group.files : undefined;
-      await this.git.stashPush(group.repo, message.trim(), scope.untracked,
-        files?.filter(file => scope.untracked || !file.untracked).map(file => file.path));
+    const targets = (scope.picked ? selected : groups).map(group => ({ repo: group.repo, files: group.files.filter(file => scope.untracked || !file.untracked) }))
+      .filter(group => group.files.length);
+    if (!targets.length) throw new Error('所选范围内没有可贮藏的改动。');
+    if (scope.picked && targets.some(group => group.files.some(file => this.partials.has(file.id)))) throw new Error('Git 贮藏按文件保存。请勾选整个文件后再贮藏。');
+    for (const group of targets) {
+      await this.git.saveChanges(group.repo, group.files);
+      await this.git.stashPush(group.repo, message.trim(), scope.untracked, scope.picked ? group.files.map(file => file.path) : undefined);
     }
     await this.refreshAll();
     this.sendChanges();
     await this.sendStashes();
-    await vscode.window.showInformationMessage(`已在 ${groups.map(group => repoName(group.repo)).join('、')} 创建贮藏`);
+    await vscode.window.showInformationMessage(`已在 ${targets.map(group => repoName(group.repo)).join('、')} 创建贮藏`);
   }
 
   private async receive(kind: ViewKind, data: Record<string, unknown>): Promise<void> {
     switch (data.type) {
-      case 'ready': await this.ready(kind); break;
+      case 'ready': if (kind === 'history') this.sentBranches = undefined; await this.ready(kind); break;
       case 'rendered': log(`webview rendered: ${kind} ${JSON.stringify(data)}`); break;
       case 'webviewError': log(`webview error: ${kind} ${String(data.message)}`); break;
-      case 'refresh': if (kind === 'commit') await this.refreshAll(); else await this.loadHistory(); break;
+      case 'refresh': if (kind === 'commit') await this.refreshAll(); else await this.loadHistory(true); break;
       case 'tab':
         if (data.tab === 'shelf') await this.sendShelves();
         else if (data.tab === 'stash') await this.sendStashes();
         break;
-      case 'rollback': await this.rollback(); break;
-      case 'addFiles': await this.addFiles(); break;
-      case 'updateProject': await this.updateProject(); break;
-      case 'shelve': await this.shelve(); break;
-      case 'shelfAction': await this.shelfAction(data); break;
-      case 'stashAction': await this.stashAction(data); break;
-      case 'fileAction': {
-        /* The Commit tool window's file context menu; the Explorer's menu goes through explorerFileAction. */
-        if (typeof data.action !== 'string') return;
-        const action = data.action as FileAction;
-        if (!FILE_ACTIONS.includes(action)) return;
-        const { repo, change } = this.findChange(data.id);
-        await this.fileMenu.run(action, repo, change.path, change);
+      case 'rollback':
+      case 'shelveSilently': {
+        if (kind !== 'commit' || !Array.isArray(data.ids) || !data.ids.every((id): id is string => typeof id === 'string')) return;
+        const groups = this.selectedChanges(new Set(data.ids));
+        if (data.ids.length && !groups.length) throw new Error('所选文件已变化，请重新选择。');
+        if (data.type === 'rollback') await this.rollback(groups);
+        else await this.shelve(groups, true);
         break;
       }
+      case 'updateProject': await this.updateProject(); break;
+      case 'shelfAction': await this.shelfAction(data); break;
+      case 'stashAction': await this.stashAction(data); break;
       case 'createBranch': {
         const repos = this.scopedRepos();
         await this.finishGitAction(repos, await this.actions.createBranch(repos));
         break;
       }
       case 'select': {
-        if (this.busy || !Array.isArray(data.ids) || typeof data.checked !== 'boolean') return;
-        for (const id of data.ids) {
-          const { change } = this.findChange(id);
-          if (change.conflict) continue;
-          if (data.checked) this.selected.add(change.id); else this.selected.delete(change.id);
-        }
-        this.sendChanges(); break;
+        if (Array.isArray(data.ids) && typeof data.checked === 'boolean') this.selectFiles(data.ids, data.checked);
+        break;
       }
       case 'draft': {
         if (typeof data.value !== 'string' || this.busy) return;
@@ -844,6 +1039,7 @@ class Controller implements vscode.Disposable {
         if (typeof data.repoId !== 'string' || typeof data.ref !== 'string') return;
         if (data.repoId && !this.repos.has(data.repoId)) return;
         if (data.ref && data.ref !== ALL_BRANCHES && !data.ref.startsWith('refs/')) return;
+        if (data.repoId === this.historyRepo && data.ref === this.historyRef && (data.path || '') === this.historyPath) return;
         this.historyRepo = data.repoId;
         this.historyRef = data.ref;
         /* Only the file chip sends a path; any other scope change lifts the file filter. */
@@ -858,20 +1054,19 @@ class Controller implements vscode.Disposable {
         if (!commit || !repo) return;
         const request = ++this.detailRequest;
         const detail = await this.git.detail(repo, commit);
-        if (request === this.detailRequest) { this.historyDetail = detail; this.historyView.post({ type: 'detail', detail }); }
+        if (request === this.detailRequest && this.commits.some(item => item.key === commit.key)) { this.historyDetail = detail; this.historyView.post({ type: 'detail', detail }); }
         break;
       }
       case 'openHistoryFile': await this.openHistoryFile(data.id); break;
     }
   }
 
-  async start(): Promise<void> {
-    await this.refreshAll();
-  }
-
   dispose(): void {
     this.disposed = true;
-    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.bufferedEdits.clear();
+    for (const timer of this.saveRefreshTimers.values()) clearTimeout(timer);
+    this.saveRefreshTimers.clear();
+    this.diff.dispose();
     if (this.logTimer) clearTimeout(this.logTimer);
     for (const subscription of this.subscriptions.values()) subscription.dispose();
   }
@@ -1016,9 +1211,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     catch (error) { output.appendLine(`layout · 中断：${errorText(error)}`); }
   }
   layout.sweep();
-  const controller = new Controller(context, exports.getAPI(1), output, layout);
-  context.subscriptions.push(controller);
-  try { await controller.start(); output.appendLine('IDEA Habits 已加载。'); }
+  try {
+    context.subscriptions.push(new Controller(context, exports.getAPI(1), output, layout));
+    output.appendLine('IDEA Habits 已加载。');
+  }
   catch (error) {
     output.appendLine(errorText(error));
     await vscode.window.showErrorMessage(`IDEA Habits 初始化失败：${errorText(error)}`);

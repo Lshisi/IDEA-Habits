@@ -1,0 +1,6 @@
+This software includes code from IntelliJ IDEA Community Edition
+Copyright (C) JetBrains s.r.o.
+https://www.jetbrains.com/idea/
+
+The toolbar SVGs are from JetBrains/intellij-community, tag idea/253.29346.240.
+https://github.com/JetBrains/intellij-community

@@ -23,29 +23,32 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 - `Changes` / `Unversioned Files` → repository → file, with checkboxes at every level, across all repositories in the workspace.
 - One message, one click: each repository gets its own commit. Unselected files are left exactly as they are.
 - Commit, Commit and Push, Amend, recent messages. Click a file to open its diff.
-- Three tabs like IDEA's Commit tool window — `Commit` / `Shelve` / `Stash` — and its toolbar: Rollback, Update Project, Show Diff, Add to VCS, Shelve.
-- Shelve stores the checked changes as `<repo>/.idea/shelf/<name>.patch`, the directory IDEA's Shelf reads. Unshelve (`git apply --3way`), rename, delete to "recycled", restore; expand a list to diff each file.
+- The `Commit` and `Shelf` tabs share a header. The Commit toolbar has Refresh, Rollback, Shelve Silently, View Options, Expand All and Collapse All. Open Git Stash from the `…` menu.
+- Shelve Silently saves the checked changes to an IDEA changelist in each selected repository’s `.idea/shelf` and opens Shelf. With no checkboxes set, the highlighted file or group is used. Expand a list to diff or unshelve individual files. The context menu supports rename, recycle, restore, patch import and export. Use **Import Patch** for standalone `.patch` files.
 - Stash is `git stash`: create (with untracked files, or only the checked files), apply, pop, drop; expand a list to diff each file.
 
 ### Git Log — ⌘9
 
-- A bottom panel like IDEA's Git tool window: a vertical toolbar (new branch, checkout, delete, compare, rebase, favourites only, collapse/expand), a searchable branch tree (`HEAD`, Local, Remote, Tags; favourites carry a ★ and sort first), a graph + message + author + time (`2026/11/28 19:26`) table, and filters for text/hash (match case), branch, user, date and repository.
-- Select a commit to read its message and open the diff of any changed file.
+- The Git log includes a searchable branch tree, commit graph and filters. In Local, `master` stays first with a filled yellow tag. Branches checked out in any repository have an outlined yellow tag and come first within their folder, followed by favourites and the remaining entries.
+- The log shows repository colors, author, commit graph, subject, refs and date. Merge edges follow each repository’s parents. The detail pane groups changed files into compact directories and supports Expand All and Collapse All. Click a file to open its diff.
+- Click a branch to select it. Double-click or press Enter to filter the log to that branch. Use Checkout to switch the working tree.
+- Local branches show incoming (`↙`) and outgoing (`↗`) commits relative to their last fetched upstream. Counts add up across the repositories in view. Hover for the per-repository breakdown. **Update** fetches the upstream and fast-forwards the selected local branch. A divergent branch needs a merge or rebase.
 - Right-click a branch: checkout, new branch from, compare with current, rebase, merge, update, push, rename, delete. Select a branch and press ⌘C to copy its full name.
 - Right-click a commit: copy hash, copy message, checkout revision, reset current branch here.
 - Command palette: `IDEA Habits: Rollback checked changes`, `IDEA Habits: Update Project…` (merge / rebase / fetch, optionally stashing local changes first).
 
 <p><img src="docs/branch-menu.png" width="620" alt="Branch context menu"></p>
 
-### File context menu — IDEA's Git(G)
+### File context menus and diffs
 
-- Right-click a file in the Commit tool window: Commit File…, Rollback…, Show Diff, Show Diff in New Tab, Jump to Source, Delete…, Add to VCS (unversioned files), Create Patch from Local Changes…, Copy as Patch to Clipboard, Shelve Changes…, Refresh, and IDEA's `Git(G)` submenu in the same order.
-- Right-click a file in the Explorer or the editor → `Git (IDEA)`: Commit File…, Add, Annotate with Git Blame, Show Diff, Compare with Revision…, Compare with Branch or Tag…, Show History, Show Current Revision, Rollback…, Push…, Pull…, Fetch, Merge…, Rebase…, Branches…, New Branch…, New Tag…, Reset HEAD…, Stash Changes…, Unstash Changes…, Manage Remotes…, Clone….
+- Files in the Commit window, Explorer and editor share a `Git` submenu in the native VS Code context menu. Commit also offers Rollback, Shelve Changes, patch actions, Show Diff, Show Diff in New Tab and Jump to Source.
+- Historical diffs are read-only. In a working-tree diff, use the gutter checkboxes to include individual changes to a tracked text file in the commit. The arrow restores that change from the left side. Additions, deletions and binary changes can be selected as whole files.
+- The side-by-side diff uses the editor’s syntax theme, independent line numbers and optional synchronized scrolling. F7 and Shift+F7 navigate between changes. Press F4 or double-click a line on either side to open the corresponding location in the working-tree source, including from a historical diff.
 - Compare with revision / branch or tag opens the picked version against the working file in the shared diff tab; Show History narrows the Git Log to that file, with a `File: <name>` filter chip in its toolbar (× lifts it).
 
 ### Maven tool window
 
-- Toolbar in IDEA's order: `⟳▾` Sync (▾ opens Sync All / Reload All), Generate Sources, Download Sources/Docs, Add / Unlink projects, Run Build, Execute Command, Offline, Skip Tests (pressed button and a struck-through `test` phase while on), Settings.
+- The toolbar uses IDEA’s light and dark icons in their original order. `⟳` syncs projects and `▾` offers Sync All / Reload All. Generate Sources, Download Sources/Docs, Add / Unlink, Run Build, Execute Command, Offline and Skip Tests follow. With Skip Tests on, the button stays pressed and the `test` phase is struck through. On the right, the magnifier opens the project's dependency tree, the paired chevrons expand or collapse the whole tree, and the gear opens Maven settings.
 - Profiles, projects, Lifecycle (clean … deploy), Plugins with their goals, Repositories — including inherited plugins and nested modules; node titles follow the VS Code display language.
 - Click a phase or goal to run it; Execute Command accepts a new command or one of the recent ones; right-click a project: run, open pom.xml, effective POM, unlink (writes `maven.excludedFolders`; "Add Maven Projects" brings it back).
 - Everything runs through Maven for Java's terminal, so your `mvn`, `settings.xml` and options apply. Workspaces without any pom.xml get no Maven entry in the activity bar.
@@ -74,6 +77,7 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 |---|---|---|
 | Commit tool window | ⌘K | Ctrl+K (not bound by default) |
 | Git Log | ⌘9 | Alt+9 |
+| Go to source from a diff | F4 (fn+F4 on media keys) | F4 |
 | Show Usages | ⌃⌥F7 | Ctrl+Alt+F7 |
 
 IntelliJ IDEA Keybindings supplies the rest of the IDEA keymap. On Windows and Linux, Ctrl+K is a chord prefix in VS Code, so IDEA Habits leaves it alone; add IDEA's defaults yourself in `keybindings.json`:

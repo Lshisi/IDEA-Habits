@@ -42,6 +42,7 @@ export class MavenTools implements vscode.Disposable {
         'ideaHabits.maven.history': () => this.run('maven.history'),
         'ideaHabits.maven.generateSources': () => this.onRoots(['generate-sources']),
         'ideaHabits.maven.downloadSources': () => this.downloadSources(),
+        'ideaHabits.maven.showDependencies': (argument?: { pomPath?: string }) => this.showDependencies(argument?.pomPath),
         'ideaHabits.maven.skipTests': () => this.toggle('skipTests'),
         'ideaHabits.maven.skipTestsOff': () => this.toggle('skipTests'),
         'ideaHabits.maven.offline': () => this.toggle('offline'),
@@ -182,6 +183,11 @@ export class MavenTools implements vscode.Disposable {
     const items = await this.projectPicks();
     if (!items.length) throw new Error('工作区里没有找到 pom.xml。');
     return vscode.window.showQuickPick(items, { title: 'Maven', placeHolder, matchOnDescription: true });
+  }
+
+  private async showDependencies(pomPath?: string): Promise<void> {
+    const target = pomPath ?? (await this.pickProject('选择要查看依赖树的 Maven 项目'))?.pomPath;
+    if (target) await this.run('maven.project.showDependencies', { pomPath: target });
   }
 
   /* IDEA "Execute Maven Goal": type a command or pick a recent one, then the project it runs on.

@@ -1,0 +1,4 @@
+Git view SVG assets from IntelliJ IDEA Community Edition, JetBrains s.r.o. and contributors.
+Upstream: https://github.com/JetBrains/intellij-community/tree/idea/253.29346.240/platform/icons/src/expui
+The branch and ref tag outlines in common.js adapt platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/TagPainter.kt from the same tag.
+Licensed under the Apache License, Version 2.0, included in ../maven-toolbar/LICENSE.txt.

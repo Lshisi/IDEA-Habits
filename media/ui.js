@@ -12,7 +12,7 @@
   stylesheet.href = url(`${kind}.css`);
   document.head.append(stylesheet);
   /* async=false keeps classic scripts in insertion order, and they wait for the stylesheet above. */
-  for (const file of ['common.js', `${kind}.js`]) {
+  for (const file of ['common.js', ...(kind === 'history' ? ['logGraph.js', 'logFiles.js'] : []), `${kind}.js`]) {
     const script = document.createElement('script');
     script.src = url(file);
     script.async = false;

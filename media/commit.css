@@ -1,11 +1,15 @@
 /* Commit tool window (left sidebar): 提交 | 搁置 | 贮藏. Loaded by ui.js for body[data-view="commit"]. */
 body[data-view="commit"] { --bg: var(--vscode-sideBar-background, #191a1c); --tree-inset: 6px; --tree-indent: 20px; }
 .commit-layout { display: flex; flex-direction: column; height: 100%; }
-/* IDEA's Commit tool window header: 提交 | 搁置 | 贮藏 */
-.commit-tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
-.commit-tab { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 8px 10px 6px; font-size: 12.5px; color: var(--muted); border-radius: 0; }
+.commit-heading { display: flex; align-items: center; justify-content: space-between; padding-right: 6px; border-bottom: 1px solid var(--line); }
+.commit-tabs { display: flex; gap: 6px; padding: 5px 8px; flex: 0 0 auto; }
+.commit-tab { background: transparent; border: 1px solid transparent; padding: 3px 7px; font-size: 13px; color: var(--fg); border-radius: 6px; }
 .commit-tab:hover { color: var(--fg); }
-.commit-tab.active { color: var(--fg); border-bottom-color: var(--vscode-textLink-foreground, #548af7); }
+.commit-tab.active { color: var(--fg); background: var(--hover); border-color: var(--vscode-widget-border, var(--line)); }
+.commit-tab.active:focus { border-color: var(--vscode-focusBorder); }
+#commit-toolbar { gap: 2px; padding: 5px 8px; }
+#commit-toolbar .tool-button { position: relative; width: 24px; min-width: 24px; height: 24px; padding: 3px; }
+.view-options::after { content: ''; position: absolute; right: 2px; bottom: 2px; border: 2px solid transparent; border-bottom-color: currentColor; border-right-color: currentColor; }
 .tab-body { flex: 1; min-height: 80px; display: flex; flex-direction: column; }
 .tab-body > * { flex: 1; min-height: 0; }
 .change-tree { flex: 1; min-height: 80px; overflow: auto; padding-bottom: 15px; }
@@ -23,12 +27,17 @@ body[data-view="commit"] { --bg: var(--vscode-sideBar-background, #191a1c); --tr
 .entry-files { padding: 2px 0 4px; }
 .entry-file, .entry-files-hint { padding-left: calc(var(--tree-inset) + var(--tree-indent) + 26px); }
 .entry-files-hint { font-size: 11px; color: var(--muted); padding-top: 4px; padding-bottom: 4px; }
+.shelf-entry .entry-row { padding-left: var(--tree-inset); }
+.shelf-entry .entry-name { flex: 0 1 auto; }
+.shelf-entry .entry-meta { color: var(--muted); }
+.shelf-entry .entry-file { padding-left: calc(var(--tree-inset) + var(--tree-indent) + 16px); font-size: inherit; }
+.shelf-entry .entry-file.active-row { background: var(--selection); }
 .changes-root { display: flex; align-items: center; gap: 6px; padding: 5px 12px 5px var(--tree-inset); min-height: 30px; }
 .root-title { font-weight: 600; }
 .branch-badge { max-width: 38%; padding: 0 6px; border-radius: 3px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; background: rgba(128, 128, 128, .18); color: var(--muted); }
 .change-row { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 10px 3px calc(var(--tree-inset) + 2 * var(--tree-indent) + 22px); white-space: nowrap; cursor: pointer; }
 .change-row:hover { background: var(--hover); }
-.change-row.active-row { background: var(--selection); }
+.change-row.active-row, .changes-root.active-row, .repo-header.active-row { background: var(--selection); }
 .file-name { flex-shrink: 0; }
 .file-directory { min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; font-size: 11px; flex: 1; }
 .repo-error { padding: 8px 12px 8px 24px; white-space: pre-wrap; color: var(--vscode-errorForeground, #ed8796); font-size: 12px; }

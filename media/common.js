@@ -17,6 +17,33 @@
     return node;
   };
   const byId = id => document.getElementById(id);
+  const tagOutline = 'M13.45 7.5 7.01 13.94a.5.5 0 0 1-.71 0L2.06 9.7a.5.5 0 0 1 0-.71L8.5 2.55a.5.5 0 0 1 .42-.14l3.72.53a.5.5 0 0 1 .42.42l.53 3.72a.5.5 0 0 1-.14.42Z';
+  function ideaIcon(name) {
+    if (name !== 'mainBranch' && name !== 'currentBranch') return element('span', `idea-icon ij-${name}`);
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace, 'svg');
+    icon.setAttribute('viewBox', '0 0 16 16');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('class', 'idea-icon');
+    const shape = document.createElementNS(namespace, 'path');
+    shape.setAttribute('d', tagOutline + (name === 'mainBranch' ? 'M11.75 5.5a1.25 1.25 0 1 0-2.5 0 1.25 1.25 0 1 0 2.5 0Z' : ''));
+    if (name === 'mainBranch') {
+      shape.setAttribute('fill', 'currentColor');
+      shape.setAttribute('fill-rule', 'evenodd');
+    } else {
+      shape.setAttribute('fill', 'var(--bg)');
+      shape.setAttribute('stroke', 'currentColor');
+      shape.setAttribute('stroke-linecap', 'round');
+      shape.setAttribute('stroke-linejoin', 'round');
+    }
+    icon.append(shape);
+    if (name === 'currentBranch') {
+      const dot = document.createElementNS(namespace, 'circle');
+      dot.setAttribute('cx', '10.5'); dot.setAttribute('cy', '5.5'); dot.setAttribute('r', '1'); dot.setAttribute('fill', 'currentColor');
+      icon.append(dot);
+    }
+    return icon;
+  }
   const button = (text, title, callback, className = 'tool-button') => {
     const node = element('button', className, text);
     node.title = title;
@@ -40,7 +67,7 @@
   };
   const fileIcon = path => {
     const name = splitPath(path).name;
-    if (name.endsWith('.java')) return element('span', 'file-icon java codicon codicon-symbol-class');
+    if (name.endsWith('.java')) return ideaIcon('java');
     if (name === 'pom.xml') return element('span', 'file-icon maven', 'm');
     if (/\.(ts|tsx)$/.test(name)) return element('span', 'file-icon typescript', 'TS');
     if (name.endsWith('.vue')) return element('span', 'file-icon added codicon codicon-code');
@@ -155,7 +182,7 @@
   const ready = () => { requestAnimationFrame(reportRendered); send('ready'); };
 
   window.ideaKit = {
-    vscode, app, kind, saved, persist, send, on, element, byId, button, checkbox, caret, splitPath, fileIcon,
+    vscode, app, kind, saved, persist, send, on, element, byId, ideaIcon, button, checkbox, caret, splitPath, fileIcon,
     statusClass, pad, formatDate, fullName, showMenu, closeMenu, closeMenus: closeMenu, rendered: reportRendered, ready
   };
 })();

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { GitClient } from './git';
+import { errorText, GitClient } from './git';
 import { Branch, Commit, NativeRepository } from './types';
 
 export interface RefRepo {
@@ -98,13 +98,16 @@ export class GitActions {
         return `已合并 ${title}`;
       }
       case 'update': {
-        for (const ref of refs) {
-          await this.execute(ref.repo, ['fetch', '--all', '--prune']);
-          if (ref.branch.current && await this.git.upstreamOf(ref.repo, ref.branch.name)) {
-            await this.execute(ref.repo, ['pull', '--ff-only']);
-          }
+        const results: string[] = [];
+        for (const { repo, branch } of refs) {
+          let result: string;
+          try { result = await this.git.updateBranch(repo, branch.ref); }
+          catch (error) { result = `更新失败，${errorText(error)}`; }
+          const note = `${name(repo)} · ${result}`;
+          this.log(note);
+          results.push(note);
         }
-        return `已更新 ${repos.length} 个仓库`;
+        return results.join('\n');
       }
       case 'push': {
         if (!await this.confirm(`推送分支 ${title}？`, repos, '推送')) return '已取消。';

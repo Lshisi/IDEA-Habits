@@ -17,7 +17,7 @@ export function revertPlan(changes: Change[]): RevertPlan {
   for (const change of changes) {
     if (change.untracked) { plan.untracked.push(change.path); continue; }
     if (change.status === 'R' || change.status === 'C') {
-      if (change.oldPath) plan.head.push(change.oldPath);
+      if (change.status === 'R' && change.oldPath) plan.head.push(change.oldPath);
       plan.staged.push(change.path);
       continue;
     }
@@ -74,7 +74,7 @@ export class GitClient {
   }
 
   /* okCodes: exit codes besides 0 that mean success (git diff --no-index / cat-file -e answer 1). */
-  async run(repo: NativeRepository, args: string[], input?: string, readOnly = true, env?: NodeJS.ProcessEnv,
+  async run(repo: NativeRepository, args: string[], input?: string | Buffer, readOnly = true, env?: NodeJS.ProcessEnv,
     okCodes: number[] = []): Promise<string> {
     return (await this.exec(repo, args, input, readOnly, env, okCodes)).toString('utf8');
   }
@@ -97,6 +97,25 @@ export class GitClient {
     };
   }
 
+  scmState(repo: NativeRepository): RepoState {
+    const id = repo.rootUri.toString();
+    const relative = (uri: vscode.Uri) => path.relative(repo.rootUri.fsPath, uri.fsPath).split(path.sep).join('/');
+    const files = new Map<string, { index: string; working: string; oldPath?: string }>();
+    const codes = ['M ', 'A ', 'D ', 'R ', 'C ', ' M', ' D', '??', '!!', ' A', ' R', ' T', 'AU', 'UA', 'DU', 'UD', 'AA', 'DD', 'UU'];
+    for (const entry of [...repo.state.indexChanges, ...repo.state.workingTreeChanges, ...repo.state.untrackedChanges, ...repo.state.mergeChanges]) {
+      const code = codes[entry.status];
+      if (!code || code === '!!') continue;
+      const file = relative(entry.uri);
+      const previous = files.get(file);
+      files.set(file, { index: code[0] !== ' ' ? code[0] : previous?.index ?? ' ', working: code[1] !== ' ' ? code[1] : previous?.working ?? ' ',
+        oldPath: /[RC]/.test(code) ? relative(entry.originalUri) : previous?.oldPath });
+    }
+    const parts = [...files].flatMap(([name, file]) => [`${file.index}${file.working} ${name}`, ...(file.oldPath ? [file.oldPath] : [])]);
+    const head = repo.state.HEAD;
+    return { id, name: path.basename(repo.rootUri.fsPath), branch: head?.name || (head?.commit ? `分离 HEAD · ${head.commit.slice(0, 7)}` : '尚无提交'),
+      head: head?.commit, changes: parseStatus(parts, id) };
+  }
+
   /* The local change of one file (IDEA's file context menu in the Explorer); undefined when it is clean. */
   async changeAt(repo: NativeRepository, file: string): Promise<Change | undefined> {
     return parseStatus((await this.run(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', file])).split('\0'),
@@ -108,6 +127,13 @@ export class GitClient {
     catch { return false; }
   }
 
+  async saveChanges(repo: NativeRepository, changes: Change[]): Promise<void> {
+    const paths = new Set(changes.map(change => this.fileUri(repo, change.path).toString()));
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isDirty && paths.has(document.uri.toString()) && !await document.save()) throw new Error(`无法保存文件：${document.fileName}`);
+    }
+  }
+
   /* IDEA "Create Patch from Local Changes" / "Copy as Patch to Clipboard": the files' changes against HEAD,
    * untracked files as additions. */
   async patch(repo: NativeRepository, changes: Change[]): Promise<string> {
@@ -116,7 +142,7 @@ export class GitClient {
     if (tracked.length) {
       const paths = [...new Set(tracked.flatMap(change =>
         change.oldPath && (change.status === 'R' || change.status === 'C') ? [change.oldPath, change.path] : [change.path]))];
-      parts.push(await this.run(repo, ['diff', '--binary', 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(paths)));
+      parts.push(await this.run(repo, ['diff', '--binary', repo.state.HEAD?.commit ?? EMPTY_TREE, '--', ...paths]));
     }
     for (const change of changes.filter(item => item.untracked)) {
       /* --no-index answers 1 when the two files differ, i.e. exactly when there is a patch. */
@@ -125,22 +151,45 @@ export class GitClient {
     return parts.join('');
   }
 
-  async branches(repo: NativeRepository): Promise<Branch[]> {
-    const output = await this.run(repo, ['for-each-ref', '--format=%(refname)%00%(HEAD)', 'refs/heads', 'refs/remotes', 'refs/tags']);
+  async branches(repo: NativeRepository, selectedRef?: string): Promise<Branch[]> {
+    const format = '%(refname)%00%(HEAD)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:track,nobracket)';
+    const refs = selectedRef ? [selectedRef] : ['refs/heads', 'refs/remotes', 'refs/tags'];
+    const output = await this.run(repo, ['for-each-ref', `--format=${format}`, ...refs], undefined, true, { LC_ALL: 'C' });
     const repoId = repo.rootUri.toString();
     const repoName = path.basename(repo.rootUri.fsPath);
-    return output.trim().split('\n').filter(Boolean).map(line => {
-      const [ref, current] = line.split('\0');
+    return output.trimEnd().split('\n').filter(Boolean).flatMap((line): Branch[] => {
+      const [ref, current, symbolic, trackingRef, remote, track] = line.split('\0');
+      if (symbolic || (selectedRef && selectedRef !== ref)) return [];
       const kind = ref.startsWith('refs/heads/') ? 'local' : ref.startsWith('refs/remotes/') ? 'remote' : 'tag';
-      return { ref, name: ref.replace(/^refs\/(heads|remotes|tags)\//, ''), kind, current: current === '*', repoId, repoName };
+      const upstream = trackingRef ? { ref: trackingRef, remote, gone: track === 'gone',
+        ahead: Number(/\bahead (\d+)/.exec(track)?.[1] ?? 0), behind: Number(/\bbehind (\d+)/.exec(track)?.[1] ?? 0) } : undefined;
+      return [{ ref, name: ref.replace(/^refs\/(heads|remotes|tags)\//, ''), kind, current: current === '*', repoId, repoName, upstream }];
     });
+  }
+
+  async updateBranch(repo: NativeRepository, ref: string): Promise<string> {
+    if (!ref.startsWith('refs/heads/')) throw new Error('请选择本地分支。');
+    let [branch] = await this.branches(repo, ref);
+    if (!branch) throw new Error('所选分支已不存在。');
+    if (!branch.upstream) return '未配置上游分支，已跳过';
+    if (branch.upstream.remote !== '.') {
+      await this.run(repo, ['fetch', '--prune', '--', branch.upstream.remote], undefined, false);
+      [branch] = await this.branches(repo, ref);
+    }
+    if (!branch?.upstream || branch.upstream.gone) return '上游或所选分支已不存在，已跳过';
+    const { ahead, behind } = branch.upstream;
+    if (ahead && behind) return `分支已分叉（领先 ${ahead}，落后 ${behind}），无法快进`;
+    if (!behind) return ahead ? `本地领先 ${ahead} 个提交` : '已是最新';
+    if (branch.current) await this.run(repo, ['merge', '--ff-only', '--', branch.upstream.ref], undefined, false);
+    else await this.run(repo, ['fetch', '--no-tags', '--no-prune', '--no-write-fetch-head', '--refmap=', '--', '.', `${branch.upstream.ref}:${ref}`], undefined, false);
+    return `已快进 ${branch.name}`;
   }
 
   /* paths: IDEA "Show History" of one file; the log then lists only the commits touching them. */
   async log(repo: NativeRepository, scope: string, limit: number, paths?: string[]): Promise<Commit[]> {
     if (!repo.state.HEAD?.commit) return [];
-    const args = ['log', '--date-order', `--max-count=${limit}`, '--decorate=short', '-z',
-      '--format=%H%x00%P%x00%an%x00%at%x00%D%x00%s'];
+    const args = ['log', '--date-order', '--parents', `--max-count=${limit}`, '--decorate=full', '--decorate-refs-exclude=refs/remotes/*/HEAD', '-z',
+      '--format=%H%x00%P%x00%an%x00%ct%x00%D%x00%s'];
     const pathspec = ['--', ...(paths?.length ? paths : [])];
     if (scope === ALL_BRANCHES) args.push('--all', ...pathspec);
     else if (scope) args.push('--end-of-options', scope, ...pathspec);
@@ -152,26 +201,29 @@ export class GitClient {
       commits.push({
         key: JSON.stringify([repo.rootUri.toString(), hash]), repoId: repo.rootUri.toString(),
         repoName: path.basename(repo.rootUri.fsPath), hash,
-        parents: parents ? parents.split(' ') : [], author, time: Number(time), refs, message
+        parents: parents ? parents.split(' ') : [], merge: parents.includes(' '), author, time: Number(time), refs, message
       });
     }
     return commits;
   }
 
   async detail(repo: NativeRepository, commit: Commit): Promise<HistoryDetail> {
-    const args = commit.parents.length ?
-      ['diff', '--name-status', '-z', '--find-renames', commit.parents[0], commit.hash, '--'] :
+    const metadata = await this.run(repo, ['show', '-s', '--format=%P%x00%B', commit.hash, '--']);
+    const separator = metadata.indexOf('\0');
+    const parent = metadata.slice(0, separator).split(' ')[0];
+    const args = parent ?
+      ['diff', '--name-status', '-z', '--find-renames', parent, commit.hash, '--'] :
       ['diff-tree', '--root', '--no-commit-id', '--name-status', '-z', '-r', commit.hash, '--'];
-    const [raw, message] = await Promise.all([
-      this.run(repo, args), this.run(repo, ['show', '-s', '--format=%B', commit.hash, '--'])
-    ]);
-    return { key: commit.key, message: message.trim(), files: parseNameStatus(raw, commit.key) };
+    const raw = await this.run(repo, args);
+    return { key: commit.key, parent, message: metadata.slice(separator + 1).trim(), files: parseNameStatus(raw, commit.key) };
   }
 
   /* IDEA "Compare with current branch": what the target branch adds since it diverged from base. */
-  async changesBetween(repo: NativeRepository, base: string, target: string): Promise<HistoryFile[]> {
-    const raw = await this.run(repo, ['diff', '--name-status', '-z', '--find-renames', `${base}...${target}`, '--']);
-    return parseNameStatus(raw, JSON.stringify([base, target]));
+  async changesBetween(repo: NativeRepository, base: string, target: string) {
+    const right = (await this.run(repo, ['rev-parse', '--verify', `${target}^{commit}`])).trim();
+    const left = (await this.run(repo, ['merge-base', base, right])).trim();
+    const raw = await this.run(repo, ['diff', '--name-status', '-z', '--find-renames', left, right, '--']);
+    return { left, right, files: parseNameStatus(raw, JSON.stringify([repo.rootUri.toString(), left, right])) };
   }
 
   async branchExists(repo: NativeRepository, name: string): Promise<boolean> {
@@ -210,9 +262,7 @@ export class GitClient {
     if (plan.staged.length) {
       await this.run(repo, ['rm', '-f', '-q', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(plan.staged), false);
     }
-    if (plan.untracked.length) {
-      await this.run(repo, ['clean', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(plan.untracked), false);
-    }
+    for (const file of plan.untracked) await this.run(repo, ['clean', '-f', '--', file], undefined, false);
     await repo.status();
   }
 
