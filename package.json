@@ -54,7 +54,7 @@
   },
   "scripts": {
     "compile": "tsc --noEmit -p . && node scripts/build-diff.mjs",
-    "package": "npm run compile && vsce package --no-dependencies --allow-missing-repository"
+    "package": "npm run compile && node scripts/package.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

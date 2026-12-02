@@ -6,6 +6,7 @@ tsconfig.json
 package-lock.json
 **/*.map
 preview/**
+releases/**
 *.vsix
 docs/**
 .github/**

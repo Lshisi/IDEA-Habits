@@ -106,8 +106,10 @@ IDEA Habits 运行在工作区一侧，所以在 Remote SSH、WSL 或开发容�
 ```bash
 npm install
 npm run compile      # 或按 F5 启动扩展开发宿主
-npm run package      # 生成 idea-habits-<版本>.vsix
+npm run package      # 在 releases/v<版本>/ 下生成 VSIX 和 CHANGELOG.md
 ```
+
+打新版本前，在 `docs/releases/v<版本>.md` 写好本次 GitHub Release 正文。打包脚本按 `package.json` 的版本号生成目录，把正文复制为 VSIX 旁的 `CHANGELOG.md`。根目录的 `CHANGELOG.md` 保留市场的完整版本历史；`dist/` 只放扩展运行文件。
 
 Webview 按工具窗拆分：`media/ui.js` 只是加载器，按 `<body data-view>` 注入 `<view>.css`、`common.js`（共享 helper，挂在 `window.ideaKit`）和 `<view>.js`；提交面板在 `commit.js` / `commit.css`，Git 日志在 `history.js` / `history.css`，Maven 在 `maven.js` / `maven.css`。
 

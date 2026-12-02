@@ -107,8 +107,10 @@ IDEA Habits runs on the workspace side, so with Remote SSH, WSL or dev container
 ```bash
 npm install
 npm run compile      # or press F5 to launch an Extension Development Host
-npm run package      # builds idea-habits-<version>.vsix
+npm run package      # writes the VSIX and CHANGELOG.md to releases/v<version>/
 ```
+
+Before packaging a new version, write its GitHub Release notes in `docs/releases/v<version>.md`. The packager uses the version from `package.json` and copies those notes next to the VSIX. The root `CHANGELOG.md` remains the full Marketplace history; `dist/` holds only the extension runtime.
 
 Webviews are split per tool window: `media/ui.js` is only a loader that injects `<view>.css`, `common.js` (shared helpers on `window.ideaKit`) and `<view>.js` according to `<body data-view>`; Commit lives in `commit.js` / `commit.css`, Git Log in `history.js` / `history.css`, Maven in `maven.js` / `maven.css`.
 
