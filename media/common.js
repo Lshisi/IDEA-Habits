@@ -168,7 +168,13 @@
   document.addEventListener('pointerdown', event => { if (menus.some(menu => menu.contains(event.target))) return; closeMenu(); });
   window.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu(); });
   window.addEventListener('blur', closeMenu);
-  document.addEventListener('scroll', closeMenu, true);
+  document.addEventListener('scroll', event => {
+    if (!menus.length) return;
+    const depth = menus.indexOf(event.target);
+    if (depth < 0) { closeMenu(); return; }
+    clearTimeout(submenuTimer);
+    while (menus.length > depth + 1) menus.pop().remove();
+  }, true);
 
   /* Messages from the extension host are dispatched by type; each renderer registers its own handlers. */
   const handlers = new Map();

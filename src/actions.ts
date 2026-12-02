@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { errorText, GitClient } from './git';
-import { Branch, Commit, NativeRepository } from './types';
+import { Branch, BranchPushTarget, Commit, NativeRepository } from './types';
 
 export interface RefRepo {
   repo: NativeRepository;
@@ -43,6 +43,38 @@ export class GitActions {
   private async execute(repo: NativeRepository, args: string[]): Promise<void> {
     this.log(`${name(repo)} · git ${args.join(' ')}`);
     await this.git.run(repo, args, undefined, false);
+  }
+
+  private async pushBranch(refs: RefRepo[]): Promise<string> {
+    const targets: { repo: NativeRepository; branch: Branch; target: BranchPushTarget }[] = [];
+    for (const { repo, branch } of refs) {
+      const target = await this.git.branchPushTarget(repo, branch.ref);
+      if (!target.remote) {
+        const remotes = await this.git.remotes(repo);
+        if (!remotes.length) throw new Error(`${name(repo)} 没有配置远端。`);
+        const remote = await vscode.window.showQuickPick(remotes, { title: `${name(repo)}：选择 ${branch.name} 的推送远端` });
+        if (!remote) return '已取消。';
+        target.remote = remote;
+      }
+      targets.push({ repo, branch, target });
+    }
+    const details = targets.map(({ repo, branch, target }) => `${name(repo)}：${branch.name} → ${target.remote}/${target.destination.slice('refs/heads/'.length)}`);
+    const choice = await vscode.window.showWarningMessage(`推送本地分支 ${refs[0].branch.name}？`, { modal: true, detail: details.join('\n') }, '推送');
+    if (choice !== '推送') return '已取消。';
+    const results: string[] = [];
+    for (const { repo, branch, target } of targets) {
+      try {
+        const args = ['push', '--no-follow-tags'];
+        if (target.setUpstream) args.push('--set-upstream');
+        await this.execute(repo, [...args, '--', target.remote, `${branch.ref}:${target.destination}`]);
+        results.push(`${name(repo)} · 已推送 ${branch.name}`);
+      } catch (error) {
+        const message = `${name(repo)} · 推送失败，${errorText(error)}`;
+        this.log(message);
+        results.push(message);
+      }
+    }
+    return results.join('\n');
   }
 
   async branch(action: BranchAction, refs: RefRepo[]): Promise<string | undefined> {
@@ -109,18 +141,7 @@ export class GitActions {
         }
         return results.join('\n');
       }
-      case 'push': {
-        if (!await this.confirm(`推送分支 ${title}？`, repos, '推送')) return '已取消。';
-        for (const ref of refs) {
-          if (await this.git.upstreamOf(ref.repo, ref.branch.name)) { await this.execute(ref.repo, ['push']); continue; }
-          const remotes = await this.git.remotes(ref.repo);
-          if (!remotes.length) throw new Error(`${name(ref.repo)} 没有配置远端。`);
-          const remote = await vscode.window.showQuickPick(remotes, { title: `${name(ref.repo)}：选择推送远端`, placeHolder: `推送 ${ref.branch.name} 并设置上游` });
-          if (!remote) return '已取消。';
-          await this.execute(ref.repo, ['push', '-u', remote, ref.branch.name]);
-        }
-        return `已推送 ${title}`;
-      }
+      case 'push': return this.pushBranch(refs);
       case 'rename': {
         const renamed = await this.newName(`重命名分支 ${title}`, title, repos);
         if (!renamed || renamed === title) return '已取消。';

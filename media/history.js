@@ -288,6 +288,11 @@
     const everywhere = leaf.currentRepos.length === leaf.repos.length;
     const items = everywhere ? [] : [{ label: '检出', run: act('checkout') }];
     items.push({ label: `从 '${leaf.name}' 新建分支…`, run: act('newBranch') });
+    if (leaf.kind === 'local') {
+      items.push('-', { label: '更新', run: act('update'), disabled: !leaf.tracking.some(branch => branch.upstream),
+        title: '从上游快进选中的本地分支' }, { label: '推送…', run: act('push') }, '-',
+        { label: '重命名…', hint: 'F2', run: act('rename') });
+    }
     items.push({ label: isFavorite(leaf) ? '从收藏移除' : '添加到收藏', run: () => send('toggleFavorite', { ref: leaf.ref }) });
     if (everywhere) items.push({ label: '与工作区比较', run: act('workingTree') });
     else {
@@ -296,12 +301,6 @@
       if (leaf.kind === 'local') items.push({ label: `将当前分支变基到 '${leaf.name}'`, run: act('rebaseCurrent') });
       items.push({ label: `将 '${leaf.name}' 合并到当前分支`, run: act('merge') });
     }
-    if (leaf.kind !== 'tag') {
-      items.push('-');
-      if (leaf.kind === 'local') items.push({ label: '更新', run: act('update'), disabled: !leaf.tracking.some(branch => branch.upstream) });
-      items.push({ label: '推送…', run: act('push') });
-    }
-    if (leaf.kind === 'local') items.push({ label: '重命名…', hint: 'F2', run: act('rename') });
     if (!everywhere) items.push('-', { label: '删除', danger: true, run: act('delete') });
     showMenu(items, event.clientX, event.clientY);
   }

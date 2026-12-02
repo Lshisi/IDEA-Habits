@@ -33,7 +33,7 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 - The log shows repository colors, author, commit graph, subject, refs and date. Merge edges follow each repository’s parents. The detail pane groups changed files into compact directories and supports Expand All and Collapse All. Click a file to open its diff.
 - Click a branch to select it. Double-click or press Enter to filter the log to that branch. Use Checkout to switch the working tree.
 - Local branches show incoming (`↙`) and outgoing (`↗`) commits relative to their last fetched upstream. Counts add up across the repositories in view. Hover for the per-repository breakdown. **Update** fetches the upstream and fast-forwards the selected local branch. A divergent branch needs a merge or rebase.
-- Right-click a branch: checkout, new branch from, compare with current, rebase, merge, update, push, rename, delete. Select a branch and press ⌘C to copy its full name.
+- Right-click a local branch and choose **Push** to send that branch’s commits while you work on another branch. The confirmation lists the local and remote branch for each repository. The menu also offers checkout, new branch, compare, rebase, merge, rename and delete. Select a branch and press ⌘C to copy its full name.
 - Right-click a commit: copy hash, copy message, checkout revision, reset current branch here.
 - Command palette: `IDEA Habits: Rollback checked changes`, `IDEA Habits: Update Project…` (merge / rebase / fetch, optionally stashing local changes first).
 

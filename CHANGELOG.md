@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Update and Push appear directly below the checkout and new-branch actions on local branches. The menu scrolls in a short Git panel.
+- Pushing from the branch tree uses the selected local branch and shows the destination for each repository before sending any commits.
+
 ## 1.1.0
 
 - The commit graph draws across rows in a single SVG, keeping diagonal and vertical lines continuous at fractional zoom.

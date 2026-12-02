@@ -99,7 +99,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .idea-icon[class*="ij-"] { b
 .flat-select::after { content: '\eab4'; font-family: codicon; font-size: 14px; position: absolute; right: 4px; pointer-events: none; color: var(--muted); }
 
 /* Popup context menu (IDEA action menus), with submenus opened to the right of their row */
-.context-menu { position: fixed; z-index: 20; min-width: 230px; max-width: 440px; padding: 4px 0; background: var(--vscode-menu-background, #25272b); border: 1px solid var(--vscode-menu-border, #45494e); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .45); }
+.context-menu { position: fixed; z-index: 20; min-width: min(230px, calc(100vw - 8px)); max-width: min(440px, calc(100vw - 8px)); max-height: calc(100vh - 8px); overflow: auto; overscroll-behavior: contain; padding: 4px 0; background: var(--vscode-menu-background, #25272b); border: 1px solid var(--vscode-menu-border, #45494e); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .45); }
 .menu-item { display: flex; align-items: center; gap: 14px; width: 100%; padding: 5px 14px; background: transparent; border-radius: 0; text-align: left; font-size: 12.5px; white-space: nowrap; }
 .menu-item:hover:not(:disabled) { background: var(--vscode-menu-selectionBackground, #37373d); }
 .menu-item.danger { color: var(--vscode-errorForeground, #ed8796); }

@@ -56,6 +56,12 @@ export interface Branch {
   repoName: string;
 }
 
+export interface BranchPushTarget {
+  remote: string;
+  destination: string;
+  setUpstream: boolean;
+}
+
 export interface Commit {
   key: string;
   repoId: string;

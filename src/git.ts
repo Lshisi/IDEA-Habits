@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, NativeRepository, RepoState, StashEntry, UpdateMode } from './types';
+import { Branch, BranchPushTarget, Change, Commit, GitApi, HistoryDetail, HistoryFile, NativeRepository, RepoState, StashEntry, UpdateMode } from './types';
 
 export const ALL_BRANCHES = '*';
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -183,6 +183,19 @@ export class GitClient {
     if (branch.current) await this.run(repo, ['merge', '--ff-only', '--', branch.upstream.ref], undefined, false);
     else await this.run(repo, ['fetch', '--no-tags', '--no-prune', '--no-write-fetch-head', '--refmap=', '--', '.', `${branch.upstream.ref}:${ref}`], undefined, false);
     return `已快进 ${branch.name}`;
+  }
+
+  async branchPushTarget(repo: NativeRepository, ref: string): Promise<BranchPushTarget> {
+    if (!ref.startsWith('refs/heads/')) throw new Error('请选择本地分支。');
+    const format = '%(refname)%00%(push:remotename)%00%(push:remoteref)%00%(upstream:remotename)%00%(upstream:remoteref)';
+    const output = await this.run(repo, ['for-each-ref', `--format=${format}`, ref]);
+    const fields = output.trimEnd().split('\n').map(line => line.split('\0')).find(([name]) => name === ref);
+    if (!fields) throw new Error('所选本地分支已不存在。');
+    const [, pushRemote, pushRef, upstreamRemote, upstreamRef] = fields;
+    const remote = pushRemote === '.' ? '' : pushRemote;
+    const destination = pushRef || (remote && remote === upstreamRemote ? upstreamRef : '') || ref;
+    if (!destination.startsWith('refs/heads/')) throw new Error(`配置的推送目标 ${destination} 不是分支。`);
+    return { remote, destination, setUpstream: !upstreamRemote };
   }
 
   /* paths: IDEA "Show History" of one file; the log then lists only the commits touching them. */
