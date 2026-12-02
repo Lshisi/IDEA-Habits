@@ -23,6 +23,7 @@
   let selectedEntry = '';
   let shelfFileId = '';
   let showDirectories = saved.showDirectories !== false;
+  let fileSort = saved.fileSort || 'name';
   let draftTimer;
   const persistFolders = () => persist({ tab, collapsed: [...collapsed], collapsedGroups: [...collapsedGroups], expandedEntries: [...expandedEntries] });
 
@@ -40,10 +41,16 @@
       </footer>
     </main>`;
     for (const node of app.querySelectorAll('.commit-tab')) node.addEventListener('click', () => switchTab(node.dataset.tab));
-    byId('commit-more').addEventListener('click', event => {
-      const rect = event.currentTarget.getBoundingClientRect();
-      showMenu([{ label: 'Git 贮藏…', run: () => switchTab('stash') },
-        { label: '更新项目…', run: () => send('updateProject') }, { label: '打开 Git 日志', run: () => send('showLog') }], rect.left, rect.bottom);
+    const more = byId('commit-more');
+    more.addEventListener('contextmenu', () => {
+      const noRepository = !state.repos.length;
+      more.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commitMore', preventDefaultContextMenuItems: true,
+        commitTab: tab, commitFileSort: fileSort, commitNoRepository: noRepository, commitBusy: state.busy,
+        ...(noRepository || state.busy ? { operationInProgress: true, gitRebaseInProgress: false } : {}) });
+    });
+    more.addEventListener('click', () => {
+      const rect = more.getBoundingClientRect();
+      more.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: rect.left, clientY: rect.bottom }));
     });
     const message = byId('commit-message');
     message.addEventListener('input', () => {
@@ -167,18 +174,28 @@
     renderTab();
   }
 
-  function showViewOptions(event) {
-    const items = [{ label: '显示文件目录', icon: showDirectories ? 'codicon-check' : '', run: () => {
+  function viewOptions() {
+    const items = [{ id: 'directories', label: '显示文件目录', icon: showDirectories ? 'codicon-check' : '', run: () => {
       showDirectories = !showDirectories;
       persist({ showDirectories });
       renderTab();
     } }];
-    if (tab === 'shelf') items.push({ label: '显示已删除的搁置', icon: shelves.showRecycled ? 'codicon-check' : '', run: () => {
+    if (tab === 'commit') {
+      items.push('-');
+      for (const [sort, label] of [['name', '按文件名排序'], ['path', '按路径排序'], ['status', '按状态排序']]) {
+        items.push({ id: sort, label, icon: fileSort === sort ? 'codicon-check' : '', run: () => { fileSort = sort; persist({ fileSort }); renderChanges(); } });
+      }
+    }
+    if (tab === 'shelf') items.push({ id: 'recycled', label: '显示已删除的搁置', icon: shelves.showRecycled ? 'codicon-check' : '', run: () => {
       shelves.showRecycled = !shelves.showRecycled;
       renderTab();
     } });
+    return items;
+  }
+
+  function showViewOptions(event) {
     const rect = event.currentTarget.getBoundingClientRect();
-    showMenu(items, rect.left, rect.bottom);
+    showMenu(viewOptions(), rect.left, rect.bottom);
   }
 
   function requestCommit(push) {
@@ -243,8 +260,8 @@
         header.append(badge);
         container.append(header);
         if (!expanded) continue;
-        const sortedFiles = [...repo.changes].sort((a, b) =>
-          splitPath(a.path).name.localeCompare(splitPath(b.path).name) || a.path.localeCompare(b.path));
+        const sortedFiles = [...repo.changes].sort((a, b) => (fileSort === 'status' ? a.status.localeCompare(b.status) :
+          fileSort === 'name' ? splitPath(a.path).name.localeCompare(splitPath(b.path).name) : 0) || a.path.localeCompare(b.path));
         for (const file of sortedFiles) {
           const pieces = splitPath(file.path);
           const row = element('div', `change-row ${activeChangeRow === file.id ? 'active-row' : ''}`);
@@ -474,6 +491,7 @@
     showMenu(items, event.clientX, event.clientY);
   }
 
+  on('commitViewOption', message => viewOptions().find(item => item.id === message.option)?.run());
   on('changes', message => {
     state = message;
     const textarea = byId('commit-message');
@@ -491,6 +509,7 @@
       renderEntries('shelf');
     }
   });
+  on('stashChanged', () => { if (tab === 'stash') send('tab', { tab }); });
   on('stash', message => {
     stashes = { repos: message.repos };
     /* stash@{n} names shift after every apply or drop, so cached file lists no longer refer to the same entry. */

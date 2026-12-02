@@ -1,15 +1,12 @@
 import * as vscode from 'vscode';
+import { chooseNavigation, registerDeclarationLinks } from './declarationLinks';
 
-/* IDEA "Show Usages" (Ctrl+Alt+F7 / ⌃⌥F7): a flat list of file · line · code instead of VS Code's peek widget. VS Code
- * has no floating list near the caret, so the list is a Quick Pick, which keeps what matters — ↑↓ + Enter, typing
- * filters, Esc puts the cursor back — and previews the highlighted usage in the editor behind it, like IDEA does.
- * The pre-filled symbol name is what makes VS Code bold the symbol on every row; it behaves like selected text. */
 type Scope = 'project' | 'all';
-interface Usage { uri: vscode.Uri; range: vscode.Range; text: string; }
+interface Usage { uri: vscode.Uri; range: vscode.Range; text: string; access?: vscode.DocumentHighlightKind; }
 interface UsageFile { uri: vscode.Uri; name: string; path: string; project: boolean; usages: Usage[]; }
 interface Symbol { name: string; qualified: string; label: string; icon: string; }
 interface Search { symbol: Symbol; usages: Usage[]; declarations: { uri: vscode.Uri; range: vscode.Range }[]; }
-type UsageItem = vscode.QuickPickItem & { usage?: Usage; mode?: 'idea' | 'vscode'; };
+type UsageItem = vscode.QuickPickItem & { usage?: Usage };
 interface EditorState { uri: vscode.Uri; column?: vscode.ViewColumn; selections: readonly vscode.Selection[]; top?: vscode.Range; }
 
 const MAX_USAGES = 2000;
@@ -39,9 +36,10 @@ const snapshot = (editor: vscode.TextEditor): EditorState => ({
   uri: editor.document.uri, column: editor.viewColumn, selections: editor.selections, top: editor.visibleRanges[0]
 });
 
-export function registerNavigation(context: vscode.ExtensionContext): void {
+export function registerNavigation(context: vscode.ExtensionContext, output: vscode.OutputChannel): void {
+  registerDeclarationLinks(context, output, (editor, position) => showUsages(editor, output, position));
   context.subscriptions.push(
-    vscode.commands.registerCommand('ideaHabits.showUsages', () => showUsages(context)),
+    vscode.commands.registerCommand('ideaHabits.showUsages', () => showUsages(vscode.window.activeTextEditor, output)),
     vscode.commands.registerCommand('ideaHabits.navigate', () => chooseNavigation())
   );
 }
@@ -53,21 +51,24 @@ function target(document: vscode.TextDocument, position: vscode.Position): vscod
   return word?.start ?? position;
 }
 
-async function showUsages(context: vscode.ExtensionContext): Promise<void> {
-  const editor = vscode.window.activeTextEditor;
+let searchRequest = 0;
+async function showUsages(editor: vscode.TextEditor | undefined, output: vscode.OutputChannel, declaration?: vscode.Position): Promise<void> {
   if (!editor) { await vscode.window.showInformationMessage('请先把光标放在要查看用法的符号上。'); return; }
+  const request = ++searchRequest;
   try {
     const search = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: '正在查找用法…' }, async () => {
-      const found = await findUsages(editor.document, target(editor.document, editor.selection.active));
+      const found = await findUsages(editor.document, declaration ?? target(editor.document, editor.selection.active));
+      output.appendLine(`显示用法 · ${found.usages.length} 个引用位置`);
       await loadTexts(found.usages);
       return found;
     });
+    if (request !== searchRequest || vscode.window.activeTextEditor?.document !== editor.document) return;
     const declarations = usagesConfig().get('includeDeclarations', false);
     if (!group(search, editor.document, declarations, 'all').length) {
       await vscode.window.showInformationMessage(`未找到“${search.symbol.name}”的用法。`);
       return;
     }
-    new UsageList(context, search, editor, scope);
+    new UsageList(search, editor, scope);
   } catch (error) { await vscode.window.showErrorMessage(`IDEA Habits：${errorText(error)}`); }
 }
 
@@ -112,12 +113,23 @@ function locate(symbols: vscode.DocumentSymbol[], at: vscode.Position, chain: vs
 }
 
 async function loadTexts(usages: Usage[]): Promise<void> {
-  const queue = [...new Set(usages.map(usage => usage.uri.toString()))];
+  const groups = new Map<string, Usage[]>();
+  for (const usage of usages) {
+    const key = usage.uri.toString();
+    const group = groups.get(key);
+    if (group) group.push(usage); else groups.set(key, [usage]);
+  }
+  const queue = [...groups.values()];
   const worker = async (): Promise<void> => {
-    for (let key = queue.shift(); key; key = queue.shift()) {
+    for (let file = queue.shift(); file; file = queue.shift()) {
       let document: vscode.TextDocument;
-      try { document = await vscode.workspace.openTextDocument(vscode.Uri.parse(key)); } catch { continue; }
-      for (const usage of usages) if (sameUri(usage.uri, document.uri)) usage.text = snippet(document, usage.range);
+      try { document = await vscode.workspace.openTextDocument(file[0].uri); } catch { continue; }
+      const highlights = await vscode.commands.executeCommand<vscode.DocumentHighlight[]>('vscode.executeDocumentHighlights', document.uri, file[0].range.start);
+      const access = new Map((highlights ?? []).map(hit => [`${hit.range.start.line}:${hit.range.start.character}`, hit.kind]));
+      for (const usage of file) {
+        usage.text = snippet(document, usage.range);
+        usage.access = access.get(`${usage.range.start.line}:${usage.range.start.character}`);
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(8, queue.length) }, worker));
@@ -157,7 +169,7 @@ function group(search: Search, document: vscode.TextDocument, declarations: bool
   let room = MAX_USAGES;
   return [...files.values()]
     .filter(file => filter === 'all' || file.project)
-    .sort((a, b) => Number(b.uri.toString() === current) - Number(a.uri.toString() === current) || a.path.localeCompare(b.path))
+    .sort((a, b) => Number(b.uri.toString() === current) - Number(a.uri.toString() === current) || `${a.path}/${a.name}`.localeCompare(`${b.path}/${b.name}`))
     .map(file => ({ ...file, usages: file.usages.sort((x, y) => x.range.start.compareTo(y.range.start)) }))
     .filter(file => {
       if (room <= 0) return false;
@@ -172,54 +184,45 @@ class UsageList implements vscode.Disposable {
   private readonly touched = new Map<string, EditorState>();
   private readonly opened: vscode.Tab[] = [];
   private readonly origin: EditorState;
-  private prefilled = true;
+  private reads = true;
+  private writes = true;
   private request = 0;
   private keep?: Usage;
   private referencesView = false;
 
-  constructor(private readonly context: vscode.ExtensionContext, private readonly search: Search,
+  constructor(private readonly search: Search,
     private readonly editor: vscode.TextEditor, private scope: Scope) {
     this.origin = snapshot(editor);
-    this.picker.value = search.symbol.name;
     this.picker.matchOnDescription = true;
+    this.picker.keepScrollPosition = true;
     this.picker.onDidTriggerButton(button => { void this.button(this.picker.buttons.indexOf(button)); });
-    this.picker.onDidChangeValue(value => this.edited(value));
     this.picker.onDidChangeActive(items => { const usage = items[0]?.usage; if (usage) void this.preview(usage); });
     this.picker.onDidAccept(() => { this.keep = this.picker.selectedItems[0]?.usage; this.picker.hide(); });
     this.picker.onDidHide(() => {
-      void (this.keep ? this.open(this.keep) : this.restore()).then(() => promptNavigation(this.context), () => undefined);
+      void (this.keep ? this.open(this.keep) : this.restore()).catch(error => vscode.window.showErrorMessage(errorText(error)));
       this.dispose();
     });
     this.render();
     this.picker.show();
   }
 
-  /* The pre-filled symbol name acts like selected text: typing replaces it, Backspace clears it. */
-  private edited(value: string): void {
-    if (!this.prefilled || value === this.search.symbol.name) return;
-    this.prefilled = false;
-    const name = this.search.symbol.name;
-    if (value.startsWith(name) && value.length > name.length) this.picker.value = value.slice(name.length);
-    else if (value === name.slice(0, -1)) this.picker.value = '';
-  }
-
   private render(): void {
     const config = usagesConfig();
     const declarations = config.get('includeDeclarations', false);
-    let files = group(this.search, this.editor.document, declarations, this.scope);
-    if (!files.length && this.scope === 'project') { this.scope = 'all'; files = group(this.search, this.editor.document, declarations, 'all'); }
+    const files = group(this.search, this.editor.document, declarations, this.scope).map(file => ({ ...file, usages: file.usages.filter(usage =>
+      usage.access === vscode.DocumentHighlightKind.Read ? this.reads : usage.access === vscode.DocumentHighlightKind.Write ? this.writes : true) })).filter(file => file.usages.length);
     const multi = files.length > 1;
     const items = files.flatMap((file): UsageItem[] => [
       ...(multi ? [{ label: `${file.name}   ${file.path}`, kind: vscode.QuickPickItemKind.Separator }] : []),
       ...file.usages.map(usage => ({
-        label: usage.text, description: `${file.name}:${usage.range.start.line + 1}`,
-        iconPath: new vscode.ThemeIcon(this.search.symbol.icon), usage
+        label: `${file.name}  ${usage.range.start.line + 1}`, resourceUri: file.uri, iconPath: vscode.ThemeIcon.File,
+        description: `${usage.access === vscode.DocumentHighlightKind.Read ? '$(arrow-left) ' : usage.access === vscode.DocumentHighlightKind.Write ? '$(edit) ' : ''}${usage.text}`, usage
       }))
     ]);
     const count = files.reduce((sum, file) => sum + file.usages.length, 0);
     const active = this.picker.activeItems[0]?.usage;
     this.picker.title = `${this.search.symbol.label} ${this.search.symbol.qualified} · ${count} 个用法`;
-    this.picker.placeholder = count ? '输入以筛选：代码、文件名或行号' : '只有声明本身，没有用法';
+    this.picker.placeholder = `${this.scope === 'project' ? '项目文件' : '所有位置'} · ${count ? '筛选文件、行号或代码' : '当前筛选下没有用法'}`;
     this.picker.buttons = [
       {
         iconPath: new vscode.ThemeIcon(this.scope === 'project' ? 'folder-opened' : 'globe'),
@@ -227,22 +230,26 @@ class UsageList implements vscode.Disposable {
       },
       { iconPath: new vscode.ThemeIcon(config.get('previewInEditor', true) ? 'eye' : 'eye-closed'), tooltip: '在编辑器中预览选中的用法：点击切换' },
       { iconPath: new vscode.ThemeIcon(declarations ? 'circle-filled' : 'circle-outline'), tooltip: '列表包含声明本身：点击切换' },
-      { iconPath: new vscode.ThemeIcon('go-to-file'), tooltip: '在侧边栏的“引用”视图中打开' }
+      { iconPath: new vscode.ThemeIcon('go-to-file'), tooltip: '在侧边栏的“引用”视图中打开' },
+      { iconPath: new vscode.ThemeIcon('arrow-left'), tooltip: '显示读取用法', toggle: { checked: this.reads } },
+      { iconPath: new vscode.ThemeIcon('edit'), tooltip: '显示写入用法', toggle: { checked: this.writes } }
     ];
     this.picker.items = items;
-    const index = active ? items.findIndex(item => item.usage === active) : 0;
-    if (items[index]) this.picker.activeItems = [items[index]];
+    const next = items.find(item => active && item.usage === active) ?? items.find(item => item.usage);
+    if (next) this.picker.activeItems = [next];
   }
 
   private async button(index: number): Promise<void> {
     const config = usagesConfig();
-    if (index === 0) { this.scope = this.scope === 'project' ? 'all' : 'project'; this.render(); }
+    if (index === 0) { scope = this.scope = this.scope === 'project' ? 'all' : 'project'; this.render(); }
     else if (index === 1) { await config.update('previewInEditor', !config.get('previewInEditor', true), vscode.ConfigurationTarget.Global); this.render(); }
     else if (index === 2) { await config.update('includeDeclarations', !config.get('includeDeclarations', false), vscode.ConfigurationTarget.Global); this.render(); }
     else if (index === 3) {
       this.referencesView = true;
       this.picker.hide();
     }
+    else if (index === 4) { this.reads = !this.reads; this.render(); }
+    else if (index === 5) { this.writes = !this.writes; this.render(); }
   }
 
   /* IDEA previews the selected usage in the editor behind the popup: a preview tab keeps the user's tabs untouched. */
@@ -309,49 +316,4 @@ class UsageList implements vscode.Disposable {
   }
 
   dispose(): void { this.picker.dispose(); }
-}
-
-/* Ctrl+click is handled inside the editor and never reaches an extension, but its two peek widgets are settings:
- * on a declaration VS Code runs `alternativeDefinitionCommand` (Go to References, i.e. a peek), and with several
- * definitions `multipleDefinitions` opens a peek as well. IDEA does neither. */
-async function chooseNavigation(): Promise<void> {
-  const config = vscode.workspace.getConfiguration('editor.gotoLocation');
-  const mode = navigationMode(config.get<string | null>('alternativeDefinitionCommand'), config.get<string>('multipleDefinitions'));
-  const choice = await vscode.window.showQuickPick([
-    {
-      label: `${mode === 'idea' ? '$(check)' : '$(circle-outline)'} IDEA 式`, mode: 'idea' as const,
-      description: '在声明处 Ctrl+点击不弹出引用窗口；有多个定义时直接转到第一个'
-    },
-    {
-      label: `${mode === 'vscode' ? '$(check)' : '$(circle-outline)'} VS Code 默认`, mode: 'vscode' as const,
-      description: '在声明处 Ctrl+点击显示引用窗口；有多个定义时显示定义窗口'
-    }
-  ], { title: 'IDEA Habits · 跳转设置（写入用户设置 editor.gotoLocation）', placeHolder: '选择 Ctrl+点击和“转到定义”的行为' });
-  if (!choice) return;
-  await applyNavigation(choice.mode);
-  await vscode.window.showInformationMessage(choice.mode === 'idea' ?
-    '已改为 IDEA 式跳转：声明处 Ctrl+点击不再弹出引用窗口。' : '已恢复 VS Code 默认的跳转行为。');
-}
-
-function navigationMode(alternative: string | null | undefined, multiple: string | undefined): 'idea' | 'vscode' | 'custom' {
-  if (alternative === null && multiple === 'goto') return 'idea';
-  if ((alternative === undefined || alternative === 'editor.action.goToReferences') && (multiple === undefined || multiple === 'peek')) return 'vscode';
-  return 'custom';
-}
-
-async function applyNavigation(mode: 'idea' | 'vscode'): Promise<void> {
-  const config = vscode.workspace.getConfiguration('editor.gotoLocation');
-  await config.update('alternativeDefinitionCommand', mode === 'idea' ? null : undefined, vscode.ConfigurationTarget.Global);
-  await config.update('multipleDefinitions', mode === 'idea' ? 'goto' : undefined, vscode.ConfigurationTarget.Global);
-}
-
-/* Asked once, right after the first Show Usages, because that is when the user has just compared the two. */
-async function promptNavigation(context: vscode.ExtensionContext): Promise<void> {
-  if (context.globalState.get('navigationPrompted')) return;
-  await context.globalState.update('navigationPrompted', true);
-  const config = vscode.workspace.getConfiguration('editor.gotoLocation');
-  if (navigationMode(config.get<string | null>('alternativeDefinitionCommand'), config.get<string>('multipleDefinitions')) !== 'vscode') return;
-  const choice = await vscode.window.showInformationMessage(
-    'IDEA Habits：在声明处 Ctrl+点击时，VS Code 会弹出“引用”窗口。要改成 IDEA 的方式吗？', '改为 IDEA 式', '保持 VS Code');
-  if (choice === '改为 IDEA 式') await applyNavigation('idea');
 }

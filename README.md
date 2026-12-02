@@ -24,12 +24,14 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 - One message, one click: each repository gets its own commit. Unselected files are left exactly as they are.
 - Commit, Commit and Push, Amend, recent messages. Click a file to open its diff.
 - The `Commit` and `Shelf` tabs share a header. The Commit toolbar has Refresh, Rollback, Shelve Silently, View Options, Expand All and Collapse All. Open Git Stash from the `…` menu.
+- Click `…` for VS Code’s native Git menu. Submenus such as **Commit** and **Branch** open beside their parent, beyond the sidebar when needed. Git actions use the built-in repository picker and confirmations. **View and Sort** orders the Commit tree by name, path or status.
 - Shelve Silently saves the checked changes to an IDEA changelist in each selected repository’s `.idea/shelf` and opens Shelf. With no checkboxes set, the highlighted file or group is used. Expand a list to diff or unshelve individual files. The context menu supports rename, recycle, restore, patch import and export. Use **Import Patch** for standalone `.patch` files.
 - Stash is `git stash`: create (with untracked files, or only the checked files), apply, pop, drop; expand a list to diff each file.
 
 ### Git Log — ⌘9
 
 - The Git log includes a searchable branch tree, commit graph and filters. In Local, `master` stays first with a filled yellow tag. Branches checked out in any repository have an outlined yellow tag and come first within their folder, followed by favourites and the remaining entries.
+- Scroll horizontally inside the branch tree to see long names and repository lists without widening the pane or moving the commit table.
 - The log shows repository colors, author, commit graph, subject, refs and date. Merge edges follow each repository’s parents. The detail pane groups changed files into compact directories and supports Expand All and Collapse All. Click a file to open its diff.
 - Click a branch to select it. Double-click or press Enter to filter the log to that branch. Use Checkout to switch the working tree.
 - Local branches show incoming (`↙`) and outgoing (`↗`) commits relative to their last fetched upstream. Counts add up across the repositories in view. Hover for the per-repository breakdown. **Update** fetches the upstream and fast-forwards the selected local branch. A divergent branch needs a merge or rebase.
@@ -65,11 +67,12 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 
 ### Show Usages — Ctrl+Alt+F7
 
-- IDEA's usages list instead of VS Code's peek widget: one row per usage with the code (symbol highlighted), `file:line`, grouped by file with the current file first; the title reads `类 com.example.Foo · 10 个用法`.
+- In Java, JavaScript and TypeScript (including JSX/TSX), Ctrl+click a declaration to list usages; click a reference with the same modifier to navigate to its definition. On macOS the default modifier is ⌘; if `editor.multiCursorModifier` is `ctrlCmd`, use Alt/Option instead. Declaration links rely on the language server identifying declarations.
+- The list shows file, line and source on each row, current file first, with a symbol title and usage count. It uses VS Code’s native Quick Pick rather than an inline Peek editor; VS Code controls the popup position.
 - ↑↓ preview the usage in the editor behind the list, Enter opens it, Esc returns the cursor and scroll position exactly where they were. Typing filters by code, file name or line number.
-- Toolbar buttons: project files / all locations, preview on or off, include the declaration (off by default, like IDEA), open the results in VS Code's References view.
+- Toolbar buttons: project files / all locations, editor preview, include declarations (off by default), read/write filters and the References view. Occurrences not classified by the language provider stay visible.
 - Takes over `Ctrl+Alt+F7` (`⌃⌥F7`), which IntelliJ IDEA Keybindings maps to the peek widget; also in the editor's context menu and the command palette. Turn off with `ideaHabits.usages.replacePeekReferences`.
-- Ctrl+click cannot be intercepted by an extension, but its peek widgets are VS Code settings: run `IDEA Habits: 跳转设置` once to make Ctrl+click on a declaration do nothing (instead of opening a references peek) and jump straight to the first of several definitions. You are asked once after the first Show Usages.
+- `IDEA Habits: 跳转设置` switches the current supported language between declaration links and VS Code's native references Peek. Explicit editor or workspace link/Peek settings take precedence over the extension's defaults.
 
 ## Keyboard
 

@@ -2,7 +2,7 @@
   "name": "idea-habits",
   "displayName": "IDEA Habits",
   "description": "Keep your IntelliJ IDEA habits in VS Code: Commit tool window with changelists, Git Log with branch tree and graph, Maven tool window, IDEA-style layout and project switching.",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "publisher": "lshisi",
   "license": "MIT",
   "engines": {
@@ -108,8 +108,16 @@
       {
         "command": "ideaHabits.updateProject",
         "title": "更新项目…",
-        "category": "IDEA Habits"
+        "category": "IDEA Habits",
+        "enablement": "!commitNoRepository && !commitBusy"
       },
+      { "command": "ideaHabits.commitView.stash", "title": "Git 贮藏…", "category": "IDEA Habits" },
+      { "command": "ideaHabits.commitView.log", "title": "打开 Git 日志", "category": "IDEA Habits" },
+      { "command": "ideaHabits.commitView.directories", "title": "显示 / 隐藏文件目录", "category": "IDEA Habits" },
+      { "command": "ideaHabits.commitView.name", "title": "按文件名排序", "category": "IDEA Habits", "enablement": "commitFileSort != name" },
+      { "command": "ideaHabits.commitView.path", "title": "按路径排序", "category": "IDEA Habits", "enablement": "commitFileSort != path" },
+      { "command": "ideaHabits.commitView.status", "title": "按状态排序", "category": "IDEA Habits", "enablement": "commitFileSort != status" },
+      { "command": "ideaHabits.commitView.recycled", "title": "显示 / 隐藏已删除的搁置", "category": "IDEA Habits" },
       {
         "command": "ideaHabits.openRecentProject",
         "title": "最近项目…",
@@ -417,7 +425,8 @@
       {
         "command": "ideaHabits.gitFile.clone",
         "title": "克隆…",
-        "category": "Git"
+        "category": "Git",
+        "enablement": "!commitBusy && (commitNoRepository || !operationInProgress)"
       }
     ],
     "viewsContainers": {
@@ -465,6 +474,23 @@
     },
     "menus": {
       "webview/context": [
+        { "submenu": "ideaHabits.commitViewOptions", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore && commitTab != stash", "group": "0_view" },
+        { "command": "git.pull", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "1_header@1" },
+        { "command": "git.push", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "1_header@2" },
+        { "command": "ideaHabits.gitFile.clone", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "1_header@3" },
+        { "command": "git.checkout", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "1_header@4" },
+        { "command": "git.fetch", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "1_header@5" },
+        { "submenu": "git.commit", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "2_git@1" },
+        { "submenu": "git.changes", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "2_git@2" },
+        { "submenu": "git.pullpush", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "2_git@3" },
+        { "submenu": "git.branch", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "2_git@4" },
+        { "submenu": "git.remotes", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "2_git@5" },
+        { "submenu": "git.stash", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "2_git@6" },
+        { "submenu": "git.tags", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "2_git@7" },
+        { "command": "git.showOutput", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "3_output" },
+        { "command": "ideaHabits.commitView.stash", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "4_tools@1" },
+        { "command": "ideaHabits.updateProject", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "4_tools@2" },
+        { "command": "ideaHabits.commitView.log", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "4_tools@3" },
         {
           "command": "ideaHabits.gitFile.commit",
           "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !conflict",
@@ -525,6 +551,13 @@
           "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
           "group": "6_git"
         }
+      ],
+      "ideaHabits.commitViewOptions": [
+        { "command": "ideaHabits.commitView.directories", "group": "1_view" },
+        { "command": "ideaHabits.commitView.name", "when": "commitTab == commit", "group": "2_sort@1" },
+        { "command": "ideaHabits.commitView.path", "when": "commitTab == commit", "group": "2_sort@2" },
+        { "command": "ideaHabits.commitView.status", "when": "commitTab == commit", "group": "2_sort@3" },
+        { "command": "ideaHabits.commitView.recycled", "when": "commitTab == shelf", "group": "2_shelf" }
       ],
       "explorer/context": [
         {
@@ -645,6 +678,13 @@
         }
       ],
       "commandPalette": [
+        { "command": "ideaHabits.commitView.stash", "when": "false" },
+        { "command": "ideaHabits.commitView.log", "when": "false" },
+        { "command": "ideaHabits.commitView.directories", "when": "false" },
+        { "command": "ideaHabits.commitView.name", "when": "false" },
+        { "command": "ideaHabits.commitView.path", "when": "false" },
+        { "command": "ideaHabits.commitView.status", "when": "false" },
+        { "command": "ideaHabits.commitView.recycled", "when": "false" },
         {
           "command": "ideaHabits.diff.goToSource",
           "when": "activeWebviewPanelId =~ /^ideaHabits\\.diff\\./"
@@ -846,6 +886,7 @@
       ]
     },
     "submenus": [
+      { "id": "ideaHabits.commitViewOptions", "label": "查看和排序" },
       {
         "id": "ideaHabits.gitFileMenu",
         "label": "Git"
@@ -876,6 +917,11 @@
         "when": "config.ideaHabits.usages.replacePeekReferences && editorHasReferenceProvider && editorTextFocus && !isInEmbeddedEditor"
       }
     ],
+    "configurationDefaults": {
+      "[java][javascript][javascriptreact][typescript][typescriptreact]": {
+        "editor.gotoLocation.alternativeDefinitionCommand": ""
+      }
+    },
     "configuration": {
       "title": "IDEA Habits",
       "properties": {

@@ -20,7 +20,7 @@
 .branch-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .branch-search { margin: 0; flex: 0 0 30px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
 .branch-search input { width: 100%; min-width: 0; }
-.branch-tree { --level-indent: 18px; --control-slot: 18px; overflow: auto; flex: 1; min-height: 0; padding: 4px 4px 10px; min-width: 0; }
+.branch-tree { --level-indent: 18px; --control-slot: 18px; overflow: auto; overscroll-behavior-x: contain; flex: 1; min-height: 0; padding: 4px 4px 10px; min-width: 0; }
 .tree-empty { padding: 10px; color: var(--muted); font-size: 11.5px; }
 .col-resizer { cursor: col-resize; background: transparent; position: relative; margin: 0 -2px; z-index: 2; }
 .col-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--line); }
@@ -29,23 +29,23 @@ body.column-resizing { cursor: col-resize; user-select: none; }
 body.column-resizing .log-table-scroll { pointer-events: none; }
 .branch-head:hover, .branch-node:hover { background: var(--hover); }
 .branch-head.chosen, .branch-node.chosen { background: var(--selection); }
-.branch-group summary { display: flex; align-items: center; gap: 3px; padding: 0 3px 0 calc(3px + var(--depth, 0) * var(--level-indent)); height: 22px; cursor: pointer; font-size: inherit; white-space: nowrap; list-style: none; }
+.branch-group summary, .branch-node { width: max-content; min-width: 100%; white-space: nowrap; }
+.branch-group summary { display: flex; align-items: center; gap: 3px; padding: 0 3px 0 calc(3px + var(--depth, 0) * var(--level-indent)); height: 22px; cursor: pointer; font-size: inherit; list-style: none; }
 .branch-group summary > .idea-icon:first-child { width: 15px; }
 .branch-group summary::-webkit-details-marker { display: none; }
 .branch-group summary:hover { background: var(--hover); }
 .node-chevron, .node-folder { color: var(--muted); font-size: 14px; flex: 0 0 14px; }
-.node-label { overflow: hidden; text-overflow: ellipsis; }
-.branch-node { display: flex; align-items: center; gap: 3px; width: 100%; height: 22px; text-align: left; padding: 0 3px 0 calc(3px + var(--depth, 0) * var(--level-indent) + var(--control-slot)); border: 0; background: transparent; font-size: inherit; border-radius: 3px; white-space: nowrap; overflow: hidden; }
+.branch-node { display: flex; align-items: center; gap: 3px; height: 22px; text-align: left; padding: 0 3px 0 calc(3px + var(--depth, 0) * var(--level-indent) + var(--control-slot)); border: 0; background: transparent; font-size: inherit; border-radius: 3px; }
 .branch-icon { flex: 0 0 14px; color: var(--muted); font-size: 14px; }
 .branch-icon.favorite { color: #f5c542; }
 .branch-marker { width: 16px; height: 16px; color: var(--vscode-charts-yellow, #eac15b); }
 .branch-icon.tag-icon { color: #c586c0; }
-.branch-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.node-label, .branch-label, .branch-repos { flex: none; }
 /* IDEA: the current branch is bold; a focused row gets an outline */
 .branch-node.current .branch-label { font-weight: 600; }
 .branch-node.focused:not(.chosen) { box-shadow: inset 0 0 0 1px var(--vscode-list-focusOutline, #548af7); }
 .branch-node.chosen .branch-label { color: var(--fg); }
-.branch-repos { flex: 1; min-width: 0; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.branch-repos { color: var(--muted); font-size: 11px; }
 .branch-tracking { flex: none; margin-inline-start: auto; display: inline-flex; gap: 6px; padding-inline: 3px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .branch-tracking .incoming { color: var(--vscode-charts-blue, #6fa6eb); }
 .branch-tracking .outgoing { color: var(--vscode-charts-green, #73a96b); }

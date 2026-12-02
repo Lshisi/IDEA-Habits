@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2
+
+- Modifier-click on Java, JavaScript or TypeScript declaration names opens Show Usages. References keep their native Go to Definition behavior. Usage rows now show the file and line before the code, with optional read/write filters.
+- The Commit tab’s **…** opens a native VS Code menu for Git actions, Git output and file sorting. Submenus open beside the parent rather than covering it in a narrow sidebar.
+- The Git Log branch tree scrolls horizontally to reveal long branch, folder and repository names without moving the commit table.
+
 ## 1.1.1
 
 - Update and Push appear directly below the checkout and new-branch actions on local branches. The menu scrolls in a short Git panel.

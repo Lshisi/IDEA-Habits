@@ -8,7 +8,7 @@ import { Branch, Change, Commit, GitApi, NativeRepository } from './types';
 export const FILE_ACTIONS = [
   'commit', 'add', 'annotate', 'diff', 'diffNewTab', 'open', 'compareRevision', 'compareBranch', 'history', 'currentRevision',
   'rollback', 'delete', 'createPatch', 'copyPatch', 'shelve', 'refresh',
-  'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'resetHead', 'stash', 'unstash', 'remotes', 'clone'
+  'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'resetHead', 'stash', 'unstash', 'remotes'
 ] as const;
 export type FileAction = typeof FILE_ACTIONS[number];
 
@@ -65,7 +65,6 @@ export class FileMenu {
       case 'resetHead': await this.resetHead(repo); return;
       case 'unstash': await this.hooks.showStashTab(); return;
       case 'remotes': await this.remotes(repo); return;
-      case 'clone': await vscode.commands.executeCommand('git.clone'); return;
       case 'refresh': await this.hooks.refresh(); return;
     }
     /* Everything else acts on the file's local change. */

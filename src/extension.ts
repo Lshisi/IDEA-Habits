@@ -182,6 +182,11 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.restoreLayout', () => this.layout.restore()),
       vscode.commands.registerCommand('ideaHabits.rollback', () => this.guard(() => this.rollback())),
       vscode.commands.registerCommand('ideaHabits.updateProject', () => this.guard(() => this.updateProject())),
+      vscode.commands.registerCommand('ideaHabits.gitFile.clone', () => this.busy ? undefined : vscode.commands.executeCommand('git.clone')),
+      vscode.commands.registerCommand('ideaHabits.commitView.stash', () => this.guard(() => this.showStashTab())),
+      vscode.commands.registerCommand('ideaHabits.commitView.log', () => vscode.commands.executeCommand('ideaHabits.history.focus')),
+      ...['directories', 'name', 'path', 'status', 'recycled'].map(option => vscode.commands.registerCommand(`ideaHabits.commitView.${option}`,
+        () => this.commitView.post({ type: 'commitViewOption', option }))),
       ...FILE_ACTIONS.map(action => vscode.commands.registerCommand(`ideaHabits.gitFile.${action}`,
         (target?: vscode.Uri | {webview?: string; changeId?: string}) => this.guard(async () => {
           if (target && !(target instanceof vscode.Uri)) {
@@ -228,8 +233,14 @@ class Controller implements vscode.Disposable {
     }
     void this.git.run(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).then(directory => {
       if (this.subscriptions.get(id) !== subscription || this.disposed) return;
-      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory.trimEnd()), '{config,packed-refs,refs/**}'));
-      const invalidate = () => { this.invalidateHistory(id); if (!this.historyRepo || this.historyRepo === id) this.queueHistory(); };
+      const commonDir = directory.trimEnd();
+      const stashLog = path.join(commonDir, 'logs', 'refs', 'stash');
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(commonDir), '{config,packed-refs,refs/**,logs/refs/stash}'));
+      const invalidate = (uri: vscode.Uri) => {
+        if (uri.fsPath === stashLog) { this.commitView.post({ type: 'stashChanged' }); return; }
+        this.invalidateHistory(id);
+        if (!this.historyRepo || this.historyRepo === id) this.queueHistory();
+      };
       listeners.push(watcher, watcher.onDidChange(invalidate), watcher.onDidCreate(invalidate), watcher.onDidDelete(invalidate));
     }, error => this.output.appendLine(errorText(error)));
   }
@@ -1002,7 +1013,6 @@ class Controller implements vscode.Disposable {
         else await this.shelve(groups, true);
         break;
       }
-      case 'updateProject': await this.updateProject(); break;
       case 'shelfAction': await this.shelfAction(data); break;
       case 'stashAction': await this.stashAction(data); break;
       case 'createBranch': {
@@ -1022,7 +1032,6 @@ class Controller implements vscode.Disposable {
       }
       case 'openDiff': await this.openChange(data.id); break;
       case 'commit': await this.doCommit(data.push === true, data.amend === true); break;
-      case 'showLog': await vscode.commands.executeCommand('ideaHabits.history.focus'); break;
       case 'pickBranch': await this.pickBranch(); break;
       case 'branchAction': await this.branchAction(data); break;
       case 'toggleFavorite': await this.toggleFavorite(data.ref); break;
@@ -1195,7 +1204,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   logger = output;
   context.subscriptions.push(output);
   registerProjectSwitcher(context);
-  registerNavigation(context);
+  registerNavigation(context, output);
   const maven = new MavenTools(context, text => output.appendLine(text));
   context.subscriptions.push(maven);
   const mavenView = new MavenView(maven, context, text => output.appendLine(text));
