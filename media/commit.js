@@ -99,7 +99,7 @@
     }
     byId('commit-footer').hidden = tab !== 'commit';
     if (tab === 'commit') {
-      body.innerHTML = '<div id="change-tree" class="change-tree" role="tree" aria-label="待提交文件"></div>';
+      if (!byId('change-tree')) body.innerHTML = '<div id="change-tree" class="change-tree" role="tree" aria-label="待提交文件"></div>';
       renderChanges();
     } else {
       body.innerHTML = '<div id="entry-list" class="entry-list" role="tree"></div>';
@@ -210,7 +210,7 @@
   function renderChanges() {
     const container = byId('change-tree');
     if (!container) return;
-    const scroll = container.scrollTop;
+    const { scrollLeft, scrollTop } = container;
     container.replaceChildren();
     const selected = new Set(state.selected);
     const partial = new Set(state.partial);
@@ -302,7 +302,7 @@
         element('span', 'muted', '修改并保存文件后，会自动显示在这里'));
       container.append(empty);
     }
-    container.scrollTop = scroll;
+    container.scrollTo(scrollLeft, scrollTop);
     updateCommitControls();
   }
 
