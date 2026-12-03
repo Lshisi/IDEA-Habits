@@ -6,7 +6,7 @@ import { GitActions } from './actions';
 import { Branch, Change, Commit, GitApi, NativeRepository } from './types';
 
 export const FILE_ACTIONS = [
-  'commit', 'add', 'annotate', 'diff', 'diffNewTab', 'open', 'compareRevision', 'compareBranch', 'history', 'currentRevision',
+  'commit', 'annotate', 'diff', 'diffNewTab', 'open', 'compareRevision', 'compareBranch', 'history', 'currentRevision',
   'rollback', 'delete', 'createPatch', 'copyPatch', 'shelve', 'refresh',
   'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'resetHead', 'stash', 'unstash', 'remotes'
 ] as const;
@@ -73,7 +73,6 @@ export class FileMenu {
     switch (action) {
       case 'diff': case 'diffNewTab': await this.diff(repo, current, action, label); return;
       case 'commit': await this.commit(repo, current, label); return;
-      case 'add': await this.add(repo, current); return;
       case 'rollback': await this.rollback(repo, current, label); return;
       case 'delete': await this.delete(repo, file, current); return;
       case 'createPatch': case 'copyPatch': await this.patch(repo, current, action, label); return;
@@ -152,14 +151,6 @@ export class FileMenu {
     if (!message.trim()) { await vscode.window.showWarningMessage('请填写提交说明。'); return; }
     await this.hooks.commit(repo, change, message.trim());
     await this.hooks.finish([repo], `已提交 ${label}`);
-  }
-
-  /* IDEA "Add to VCS" (Ctrl+Alt+A). */
-  private async add(repo: NativeRepository, change: Change | undefined): Promise<void> {
-    if (!change?.untracked) { await info('这个文件已经在版本控制中。'); return; }
-    await this.git.add(repo, [change]);
-    await this.hooks.refresh();
-    await info(`已添加 ${path.basename(change.path)} 到版本控制`);
   }
 
   /* IDEA "Rollback" (Ctrl+Alt+Z). */

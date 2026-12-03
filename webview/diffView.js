@@ -25,6 +25,7 @@ app.innerHTML = `<header class="diff-tools" aria-label="差异工具栏">
     <svg id="divider" aria-hidden="true"></svg>
     <div class="numbers" id="numbers-right"><div></div></div>
     <div class="diff-scroll" id="scroll-right" tabindex="0" aria-label="右侧版本"><div class="paper"><div class="lines"></div></div></div>
+    <div id="overview" role="group" aria-label="整份文件的差异"></div>
   </div><div class="diff-notice" id="notice" role="status">正在读取版本…</div>`;
 
 const panes = Object.fromEntries(names.map(name => {
@@ -141,6 +142,28 @@ function drawDivider() {
   svg.replaceChildren(fragment);
 }
 
+function renderOverview() {
+  const markers = document.createDocumentFragment();
+  const side = model.right.length ? 'right' : 'left';
+  const length = panes[side].length;
+  const labels = { insert: '新增', modify: '修改', delete: '删除' };
+  model.blocks.forEach((block, index) => {
+    const [start, end] = block[side];
+    const [first, last] = block.kind === 'delete' ? block.left : block.right;
+    const lines = last === first + 1 ? `${last}` : `${first + 1}–${last}`;
+    const marker = document.createElement('button');
+    marker.type = 'button';
+    marker.className = `overview-marker ${block.kind}`;
+    marker.style.setProperty('--start', `${start / length * 100}%`);
+    marker.style.height = `${(end - start) / length * 100}%`;
+    marker.title = `第 ${index + 1} 处差异，${labels[block.kind]}${block.kind === 'delete' ? '左侧' : '右侧'}第 ${lines} 行`;
+    marker.setAttribute('aria-label', marker.title);
+    marker.onclick = () => jump(index);
+    markers.append(marker);
+  });
+  byId('overview').replaceChildren(markers);
+}
+
 function scrollTo(name, top, left = panes[name].scroll.scrollLeft) {
   const pane = panes[name];
   pane.scroll.scrollTo(left, top);
@@ -237,6 +260,7 @@ function rebuild(reset) {
     pane.paper.style.height = `${pane.length * lineHeight}px`;
     byId(`numbers-${name}`).style.width = `calc(${Math.max(2, String(pane.length).length)}ch + ${inclusion ? 36 : 18}px)`;
   });
+  renderOverview();
   if (reset) {
     current = -1;
     setSourceLocation(version.right.empty ? 'left' : 'right', null);

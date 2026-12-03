@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.3
+
+- Side-by-side diffs show additions, modifications and deletions along the right edge. Click a marker to jump both panes to that change. Single-line changes and deletions at the end of a file stay visible.
+- The Commit file tree uses smaller type and tighter rows. Scroll horizontally to read the full directory next to a file name.
+- Right-click a file, repository or change group in the Commit tree to stage tracked or untracked changes or add their paths to the repository’s `.gitignore`. Git continues to track files already in the index.
+
 ## 1.1.2
 
 - Modifier-click on Java, JavaScript or TypeScript declaration names opens Show Usages. References keep their native Go to Definition behavior. Usage rows now show the file and line before the code, with optional read/write filters.

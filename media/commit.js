@@ -207,10 +207,33 @@
 
   const rerenderChanges = () => { persistFolders(); renderChanges(); };
 
+  function highlightChange(row, key) {
+    activeChangeRow = key;
+    byId('change-tree').querySelector('.active-row')?.classList.remove('active-row');
+    row.classList.add('active-row');
+    updateToolbarState();
+  }
+
+  function changeGroupRow(className, key, level, expanded, files) {
+    const row = element('div', className + (activeChangeRow === key ? ' active-row' : ''));
+    row.setAttribute('role', 'treeitem');
+    row.setAttribute('aria-level', String(level));
+    row.setAttribute('aria-expanded', String(expanded));
+    row.tabIndex = 0;
+    row.addEventListener('click', () => highlightChange(row, key));
+    row.addEventListener('contextmenu', () => {
+      highlightChange(row, key);
+      row.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commitGroup', preventDefaultContextMenuItems: true,
+        changeIds: files.map(file => file.id), commitGroupEmpty: !files.length });
+    });
+    return row;
+  }
+
   function renderChanges() {
     const container = byId('change-tree');
     if (!container) return;
     const { scrollLeft, scrollTop } = container;
+    container.dataset.vscodeContext = JSON.stringify({ commitBusy: state.busy });
     container.replaceChildren();
     const selected = new Set(state.selected);
     const partial = new Set(state.partial);
@@ -224,11 +247,7 @@
       displayed++;
       const open = !collapsedGroups.has(group.key);
       const checkedCount = files.filter(file => selected.has(file.id)).length;
-      const root = element('div', 'changes-root' + (activeChangeRow === group.key ? ' active-row' : ''));
-      root.addEventListener('click', () => { activeChangeRow = group.key; renderChanges(); });
-      root.setAttribute('role', 'treeitem');
-      root.setAttribute('aria-level', '1');
-      root.setAttribute('aria-expanded', String(open));
+      const root = changeGroupRow('changes-root', group.key, 1, open, files);
       root.append(caret(open, group.key, collapsedGroups, rerenderChanges),
         checkbox(files.length > 0 && checkedCount === files.length, checkedCount > 0 && (checkedCount < files.length || files.some(file => partial.has(file.id))),
           checked => send('select', { ids: files.map(file => file.id), checked }), state.busy || !files.length),
@@ -245,11 +264,7 @@
         const count = validFiles.filter(file => selected.has(file.id)).length;
         const repoRow = `${repo.id}:${group.key}`;
         const expanded = !collapsed.has(repoRow);
-        const header = element('div', 'repo-header' + (activeChangeRow === repoRow ? ' active-row' : ''));
-        header.addEventListener('click', () => { activeChangeRow = repoRow; renderChanges(); });
-        header.setAttribute('role', 'treeitem');
-        header.setAttribute('aria-level', '2');
-        header.setAttribute('aria-expanded', String(expanded));
+        const header = changeGroupRow('repo-header', repoRow, 2, expanded, validFiles);
         header.append(caret(expanded, `${repo.id}:${group.key}`, collapsed, rerenderChanges),
           checkbox(validFiles.length > 0 && count === validFiles.length, count > 0 && (count < validFiles.length || validFiles.some(file => partial.has(file.id))),
             checked => send('select', { ids: validFiles.map(file => file.id), checked }), state.busy || !validFiles.length),
@@ -276,17 +291,11 @@
           if (showDirectories) row.append(element('span', 'file-directory', pieces.directory));
           row.append(element('span', 'status-letter ' + statusClass(file.status), file.status));
           const openFile = () => {
-            activeChangeRow = file.id;
-            container.querySelector('.active-row')?.classList.remove('active-row'); row.classList.add('active-row');
-            updateToolbarState(); send('openDiff', { id: file.id });
+            highlightChange(row, file.id);
+            send('openDiff', { id: file.id });
           };
           row.addEventListener('click', openFile);
-          row.addEventListener('contextmenu', () => {
-            activeChangeRow = file.id;
-            container.querySelector('.active-row')?.classList.remove('active-row');
-            row.classList.add('active-row');
-            updateToolbarState();
-          });
+          row.addEventListener('contextmenu', () => highlightChange(row, file.id));
           row.addEventListener('keydown', event => {
             if (event.key === 'Enter') openFile();
             if (event.key === ' ') { event.preventDefault(); if (!state.busy && !file.conflict) send('select', { ids: [file.id], checked: !selected.has(file.id) }); }

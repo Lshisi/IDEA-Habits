@@ -6,11 +6,12 @@ import { commitSelection } from './partialCommit';
 import { registerProjectSwitcher } from './projects';
 import { registerNavigation } from './navigation';
 import { ALL_BRANCHES, GitClient, errorText } from './git';
+import { addToGitignore } from './gitIgnore';
 import { Shelf } from './shelf';
 import { MavenTools } from './maven';
 import { MavenView } from './mavenTree';
 import { BranchAction, GitActions, RefRepo } from './actions';
-import { FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
+import { ChangeGroup, FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
 import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, NativeRepository, RepoState, ShelvedChangeList, StashEntry, UpdateMode } from './types';
 
 type ViewKind = 'commit' | 'history';
@@ -31,7 +32,7 @@ const HISTORY_PAGE_SIZE = 150;
 const SHELF_SCHEME = 'idea-habits-shelf';
 type CompareGroup = { repoId: string; repoName: string; base: string; target: string; left: string; right: string; files: HistoryFile[] };
 const BRANCH_ACTIONS: BranchAction[] = ['checkout', 'newBranch', 'checkoutRebase', 'compare', 'rebaseCurrent', 'merge', 'update', 'push', 'rename', 'delete', 'workingTree'];
-type ChangeGroup = { repo: NativeRepository; files: Change[] };
+type GitPathTarget = vscode.Uri | ({ webview: string } & ({ changeId: string } | { changeIds: string[] }));
 interface BufferedEdit {
   repoId: string;
   change?: Change;
@@ -187,6 +188,8 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.commitView.log', () => vscode.commands.executeCommand('ideaHabits.history.focus')),
       ...['directories', 'name', 'path', 'status', 'recycled'].map(option => vscode.commands.registerCommand(`ideaHabits.commitView.${option}`,
         () => this.commitView.post({ type: 'commitViewOption', option }))),
+      ...(['add', 'ignore'] as const).map(action => vscode.commands.registerCommand(`ideaHabits.gitFile.${action}`,
+        (target?: GitPathTarget) => this.guard(() => this.applyGitPathAction(action, target)))),
       ...FILE_ACTIONS.map(action => vscode.commands.registerCommand(`ideaHabits.gitFile.${action}`,
         (target?: vscode.Uri | {webview?: string; changeId?: string}) => this.guard(async () => {
           if (target && !(target instanceof vscode.Uri)) {
@@ -205,14 +208,53 @@ class Controller implements vscode.Disposable {
   }
 
   /* The context-menu commands receive the file URI (Explorer) or fall back to the active editor. */
-  private async explorerFileAction(action: FileAction, uri?: vscode.Uri): Promise<void> {
+  private explorerFile(uri?: vscode.Uri): { repo: NativeRepository; file: string } {
     const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
     if (!target) throw new Error('请先选择一个文件。');
     const repo = this.api.getRepository(target);
     if (!repo) throw new Error('这个文件不在 Git 仓库中。');
     const file = path.relative(repo.rootUri.fsPath, target.fsPath).split(path.sep).join('/');
+    return { repo, file };
+  }
+
+  private async explorerFileAction(action: FileAction, uri?: vscode.Uri): Promise<void> {
+    const { repo, file } = this.explorerFile(uri);
     const change = this.viewStates().find(state => state.id === repo.rootUri.toString())?.changes.find(item => item.path === file);
     await this.fileMenu.run(action, repo, file, change);
+  }
+
+  private async applyGitPathAction(action: 'add' | 'ignore', target?: GitPathTarget): Promise<void> {
+    if (this.busy) return;
+    let groups: { repo: NativeRepository; files: Pick<Change, 'path'>[] }[];
+    if (target && !(target instanceof vscode.Uri)) {
+      if (target.webview !== 'ideaHabits.changes') return;
+      const ids = 'changeIds' in target ? target.changeIds : [target.changeId];
+      groups = this.selectedChanges(new Set(ids));
+      if (!groups.length) throw new Error('所选文件已变化，请重新选择。');
+    } else {
+      const { repo, file } = this.explorerFile(target);
+      groups = [{ repo, files: [{ path: file }] }];
+    }
+    this.busy = true;
+    this.sendChanges();
+    let updated = 0;
+    const failures: string[] = [];
+    try {
+      for (const { repo, files } of groups) {
+        try {
+          updated += action === 'add' ? await this.git.add(repo, files) : await addToGitignore(repo, files.map(file => file.path));
+          await this.refreshRepo(repo);
+        } catch (error) { failures.push(`${repoName(repo)}：${errorText(error)}`); }
+      }
+    } finally {
+      this.busy = false;
+      this.pruneSelection();
+      this.sendChanges();
+    }
+    const result = action === 'add' ? `已暂存 ${updated} 个文件的改动` : `已向 .gitignore 添加 ${updated} 条规则`;
+    if (failures.length) throw new Error([result, ...failures].join('\n'));
+    const unchanged = action === 'add' ? '所选文件没有待暂存的改动。' : '所选路径已在 .gitignore 中。';
+    void vscode.window.showInformationMessage(updated ? result : unchanged);
   }
 
   private addRepo(repo: NativeRepository): void {

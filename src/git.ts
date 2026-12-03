@@ -127,7 +127,7 @@ export class GitClient {
     catch { return false; }
   }
 
-  async saveChanges(repo: NativeRepository, changes: Change[]): Promise<void> {
+  async saveChanges(repo: NativeRepository, changes: Pick<Change, 'path'>[]): Promise<void> {
     const paths = new Set(changes.map(change => this.fileUri(repo, change.path).toString()));
     for (const document of vscode.workspace.textDocuments) {
       if (document.isDirty && paths.has(document.uri.toString()) && !await document.save()) throw new Error(`无法保存文件：${document.fileName}`);
@@ -279,12 +279,16 @@ export class GitClient {
     await repo.status();
   }
 
-  /* IDEA "Add to VCS" (Ctrl+Alt+A): untracked files join the index. */
-  async add(repo: NativeRepository, changes: Change[]): Promise<void> {
-    const paths = changes.filter(change => change.untracked).map(change => change.path);
-    if (!paths.length) return;
-    await this.run(repo, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(paths), false);
-    await repo.status();
+  async add(repo: NativeRepository, changes: Pick<Change, 'path'>[]): Promise<number> {
+    await this.saveChanges(repo, changes);
+    const selected = new Set(changes.map(change => change.path));
+    const pending = (await this.readState(repo)).changes.filter(file => selected.has(file.path) && file.working !== ' ');
+    if (pending.some(file => file.conflict)) throw new Error('所选文件存在合并冲突，请先解决。');
+    if (!pending.length) return 0;
+    // A rename already in the index has no old path left to stage.
+    const paths = pending.flatMap(file => file.working === 'R' && file.oldPath ? [file.oldPath, file.path] : [file.path]);
+    await this.run(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], nul([...new Set(paths)]), false);
+    return pending.length;
   }
 
   /* IDEA "Update Project" (Ctrl+T): fetch, then pull the current branch, optionally stashing local changes first. */

@@ -13,7 +13,7 @@
 #include-file { margin: 0; }
 .diff-labels span { color: var(--muted); text-overflow: ellipsis; overflow: hidden; direction: rtl; text-align: left; }
 .diff-labels small { color: var(--muted); margin-left: auto; }
-.diff-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) auto clamp(30px, 3vw, 52px) auto minmax(0,1fr); }
+.diff-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) auto clamp(30px, 3vw, 52px) auto minmax(0,1fr) 16px; }
 .diff-body, .diff-line, .line-number { font-family: var(--vscode-editor-font-family, ui-monospace, monospace); font-size: var(--vscode-editor-font-size, 14px); line-height: var(--row); }
 .diff-scroll { min-width: 0; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; overflow-anchor: none; }
 .paper { position: relative; min-width: 100%; }
@@ -32,6 +32,9 @@
 .restore-hunk::before { content: ''; width: 14px; height: 14px; background: currentColor; mask: url('git-icons/arrowRight.svg') center / contain no-repeat; }
 .restore-hunk:hover { color: var(--vscode-textLink-foreground); }
 #divider { display: block; width: 100%; height: 100%; overflow: hidden; }
+#overview { position: relative; overflow: hidden; border-left: 1px solid var(--line); --min-mark: 6px; }
+.overview-marker { position: absolute; inset-inline: 1px; top: min(var(--start), calc(100% - var(--min-mark))); min-height: var(--min-mark); padding: 0; border: 0; background: var(--edge); }
+.overview-marker:is(:hover, :focus-visible) { z-index: 1; outline: 1px solid var(--fg); outline-offset: -1px; }
 .insert { --edge: var(--vscode-editorGutter-addedBackground, #629764); --tone: var(--vscode-diffEditor-insertedLineBackground, color-mix(in srgb, var(--edge) 22%, transparent)); --word: var(--vscode-diffEditor-insertedTextBackground, var(--tone)); }
 .delete { --edge: var(--vscode-editorGutter-deletedBackground, #aa6262); --tone: var(--vscode-diffEditor-removedLineBackground, color-mix(in srgb, var(--edge) 22%, transparent)); --word: var(--vscode-diffEditor-removedTextBackground, var(--tone)); }
 .modify { --edge: var(--vscode-editorGutter-modifiedBackground, #6987ae); --tone: color-mix(in srgb, var(--edge) 19%, transparent); --word: color-mix(in srgb, var(--edge) 45%, transparent); }
