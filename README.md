@@ -20,24 +20,29 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 
 ### Commit tool window — ⌘K
 
-- `Changes` / `Unversioned Files` → repository → file, with checkboxes at every level, across all repositories in the workspace.
+- Changelist / `Unversioned Files` → repository → file, with checkboxes at every level across the workspace. Create, rename and delete lists, move files, choose the default list, and keep a separate commit message for each list.
+- Shift-click or Shift+Up/Down selects a range; Cmd/Ctrl-click toggles rows and Cmd/Ctrl+A selects all. Right-clicking inside the selection keeps it intact for batch commit, rollback, shelve, stash, stage, ignore, delete and patch actions. Space toggles inclusion, Shift+F10 opens the menu, and Cmd/Ctrl+C copies selected paths.
+- Highlighted rows and commit checkboxes are independent. Context menus act on highlighted files; the footer's Commit buttons act on checked changes.
 - One message, one click: each repository gets its own commit. Unselected files are left exactly as they are.
 - Commit, Commit and Push, Amend, recent messages. Click a file to open its diff.
-- The `Commit` and `Shelf` tabs share a header. The Commit toolbar has Refresh, Rollback, Shelve Silently, View Options, Expand All and Collapse All. Open Git Stash from the `…` menu.
-- Click `…` for VS Code’s native Git menu. Submenus such as **Commit** and **Branch** open beside their parent, beyond the sidebar when needed. Git actions use the built-in repository picker and confirmations. **View and Sort** orders the Commit tree by name, path or status.
-- Shelve Silently saves the checked changes to an IDEA changelist in each selected repository’s `.idea/shelf` and opens Shelf. With no checkboxes set, the highlighted file or group is used. Expand a list to diff or unshelve individual files. The context menu supports rename, recycle, restore, patch import and export. Use **Import Patch** for standalone `.patch` files.
+- Switch between `Commit` and `Shelf` using the text buttons in the native view title bar, with the current page highlighted. The panel starts directly with the action toolbar. The Commit toolbar includes Refresh, Rollback, Shelve Silently, Fetch, Update Project, Push, New Changelist and view options. Open Git Stash from the title bar's `…` menu.
+- The native `…` menu, toolbar and file menus share Git operations. Project actions explicitly choose their repositories, independently of the log filter. Network operations use VS Code Git's authentication.
+- Shelve Silently uses highlighted files or groups, then checked files when no rows are highlighted, and saves an IDEA changelist in each repository’s `.idea/shelf`. Expand a list to diff or unshelve individual files. The context menu supports rename, recycle, restore, patch import and export. Use **Import Patch** for standalone `.patch` files.
 - Stash is `git stash`: create (with untracked files, or only the checked files), apply, pop, drop; expand a list to diff each file.
 
 ### Git Log — ⌘9
 
-- The Git log includes a searchable branch tree, commit graph and filters. In Local, `master` stays first with a filled yellow tag. Branches checked out in any repository have an outlined yellow tag and come first within their folder, followed by favourites and the remaining entries.
+- The Git log includes a searchable branch tree, commit graph and filters. Local `master` / `main` branches stay first with a filled yellow tag. Checked-out branches have an outlined yellow tag, followed by favourites and ordinary entries within each folder.
 - Scroll horizontally inside the branch tree to see long names and repository lists without widening the pane or moving the commit table.
 - The log shows repository colors, author, commit graph, subject, refs and date. Merge edges follow each repository’s parents. The detail pane groups changed files into compact directories and supports Expand All and Collapse All. Click a file to open its diff.
 - Click a branch to select it. Double-click or press Enter to filter the log to that branch. Use Checkout to switch the working tree.
-- Local branches show incoming (`↙`) and outgoing (`↗`) commits relative to their last fetched upstream. Counts add up across the repositories in view. Hover for the per-repository breakdown. **Update** fetches the upstream and fast-forwards the selected local branch. A divergent branch needs a merge or rebase.
-- Right-click a local branch and choose **Push** to send that branch’s commits while you work on another branch. The confirmation lists the local and remote branch for each repository. The menu also offers checkout, new branch, compare, rebase, merge, rename and delete. Select a branch and press ⌘C to copy its full name.
-- Right-click a commit: copy hash, copy message, checkout revision, reset current branch here.
-- Command palette: `IDEA Habits: Rollback checked changes`, `IDEA Habits: Update Project…` (merge / rebase / fetch, optionally stashing local changes first).
+- Local branches show incoming (`↙`) and outgoing (`↗`) counts relative to the last fetched upstream. Fetch reports changes per repository and remote. Cancel stops subsequent requests after the current request finishes. Refresh only rereads local data.
+- The right-hand `Git Stat` status bar item shows the total changed-file count (`Δ`) and ahead/behind counts, with per-repository details on hover. Click to refresh local status, fetch all repositories or update the project. Select a repository for its actions, or use its inline Fetch button. The menu uses VS Code's native Quick Pick and Back button. `no upstream` means the current branch does not track an upstream branch.
+- Update Project fetches once, then merges or rebases using remembered preferences. Local changes can be stashed, kept through unresolved conflicts, and restored after continuing or aborting. Updating a non-checked-out branch remains fast-forward only.
+- Push opens a shared review window with editable remote targets, outgoing commits, file diffs and per-repository results. Push non-current local branches too; rejected pushes of the current branch can merge or rebase and retry.
+- Branch actions include smart checkout, handling existing local branches, real working-tree comparisons, new branch, rebase, merge, rename and delete. A partially failed multi-repository checkout offers to restore successful repositories' previous branches.
+- Text, author and date filters query the full selected history before pagination. Commit menus include cherry-pick, revert, new branch, checkout and reset, alongside copying hash or message.
+- Running Git tasks show progress in the native notification and Git Stat status bar. Commit and Log reserve their operation rows for conflicts and recovery: open the merge editor, mark resolved, continue, skip or abort, and restore saved local changes. A stash that conflicts while restoring remains available for inspection.
 
 <p><img src="docs/branch-menu.png" width="620" alt="Branch context menu"></p>
 
@@ -45,8 +50,10 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 
 - Files in the Commit window, Explorer and editor share a `Git` submenu in the native VS Code context menu. Commit also offers Rollback, Shelve Changes, patch actions, Show Diff, Show Diff in New Tab and Jump to Source.
 - Historical diffs are read-only. In a working-tree diff, use the gutter checkboxes to include individual changes to a tracked text file in the commit. The arrow restores that change from the left side. Additions, deletions and binary changes can be selected as whole files.
-- The side-by-side diff uses the editor’s syntax theme, independent line numbers and optional synchronized scrolling. F7 and Shift+F7 navigate between changes. Press F4 or double-click a line on either side to open the corresponding location in the working-tree source, including from a historical diff.
+- In a working-file comparison, the left revision is read-only and the right current file is directly editable, with IME input, word/range selection, clipboard operations, undo/redo, indentation and search. Changes synchronize with the VS Code document. Cmd/Ctrl+S or the Save button writes the file; changes made in the source editor synchronize back.
+- The side-by-side diff uses the editor’s syntax theme, independent line numbers and optional synchronized scrolling. F7 and Shift+F7 navigate between changes. Press F4 or the toolbar button to open the corresponding location in the working-tree source, including from a historical diff. Double-click selects text.
 - Compare with revision / branch or tag opens the picked version against the working file in the shared diff tab; Show History narrows the Git Log to that file, with a `File: <name>` filter chip in its toolbar (× lifts it).
+- See [Git behavior references](docs/git-behavior.md) for the IDEA source and GitToolBox status-bar references.
 
 ### Maven tool window
 
@@ -80,6 +87,8 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 |---|---|---|
 | Commit tool window | ⌘K | Ctrl+K (not bound by default) |
 | Git Log | ⌘9 | Alt+9 |
+| Update Project | ⌘T | Ctrl+T |
+| Push | ⌘⇧K | Ctrl+Shift+K |
 | Go to source from a diff | F4 (fn+F4 on media keys) | F4 |
 | Show Usages | ⌃⌥F7 | Ctrl+Alt+F7 |
 

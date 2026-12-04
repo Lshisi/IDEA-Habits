@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.4
+
+- Working-file diffs now keep the left revision read-only and make the right current file editable, with document synchronization, undo/redo, IME input and Cmd/Ctrl+S. Double-click selects text; F4 and the toolbar retain source navigation. Existing hunk inclusion and restoration remain available.
+- Added a Git Stat status bar item with changed-file totals, upstream counts, per-repository details and native Quick Pick actions for local Refresh Status, Fetch, Update and Push. Repository rows also provide a direct Fetch button.
+- Commit and Shelf switches and the Git actions menu now use the native view title bar, removing the extra tab row inside the panel.
+- Commit tree supports Shift ranges, Cmd/Ctrl multi-selection and batch context actions independently of commit inclusion. Keyboard selection, Space, Shift+F10 and path copying work on the same selection.
+- Added changelist creation, renaming, deletion, default-list selection, file movement and per-list messages. Membership survives temporary stashing during Git operations.
+- Fetch, Update, Push and branch actions share repository scope and operation state. Running tasks report progress in the native notification and Git Stat status bar, while Commit and Log reserve their operation rows for conflicts and recovery. Fetch reports remote results through VS Code Git authentication; project update fetches once and preserves local changes until conflicts are completed or aborted.
+- Added a push review window with editable targets, outgoing commits, file diffs, per-repository results and merge/rebase retry after rejection.
+- Added smart checkout, existing-local-branch choices, partial-checkout recovery, real working-tree comparisons and conflict continue/skip/abort controls.
+- Log filtering queries full history before pagination, lists all authors in scope, and supports cherry-pick, revert and branching from commits. Project update no longer inherits the log repository filter.
+
 ## 1.1.3
 
 - Side-by-side diffs show additions, modifications and deletions along the right edge. Click a marker to jump both panes to that change. Single-line changes and deletions at the end of a file stay visible.
