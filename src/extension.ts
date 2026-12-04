@@ -13,6 +13,7 @@ import { MavenView } from './mavenTree';
 import { BranchAction, GitActions, RefRepo } from './actions';
 import { ChangeGroup, FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
 import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RepoState, ShelvedChangeList, StashEntry } from './types';
+import { ChangeLists } from './changelists';
 import { GitOperations } from './gitOperations';
 
 type ViewKind = 'commit' | 'history';
@@ -91,6 +92,7 @@ class Controller implements vscode.Disposable {
   private readonly actions: GitActions;
   private readonly fileMenu: FileMenu;
   private readonly operations: GitOperations;
+  private readonly changeLists: ChangeLists;
   private readonly repos = new Map<string, NativeRepository>();
   private readonly states = new Map<string, RepoState>();
   private readonly subscriptions = new Map<string, vscode.Disposable>();
@@ -132,6 +134,7 @@ class Controller implements vscode.Disposable {
   constructor(private readonly context: vscode.ExtensionContext, private readonly api: GitApi,
     private readonly output: vscode.OutputChannel, private readonly layout: Layout) {
     this.git = new GitClient(api, output);
+    this.changeLists = new ChangeLists(context.workspaceState);
     this.operations = new GitOperations(this.git, context.workspaceState, repos => this.operationChanged(repos), () => this.localBusy);
     this.diff = new SharedDiffEditor(context.extensionUri, {
       get: (id, snapshot) => {
@@ -160,7 +163,7 @@ class Controller implements vscode.Disposable {
       showStashTab: () => this.showStashTab(),
       showFileHistory: (repo, file) => this.showFileHistory(repo, file)
     });
-    this.draft = context.workspaceState.get<string>('draft', '');
+    this.draft = this.changeLists.active.message;
     this.recent = context.workspaceState.get<string[]>('recentMessages', []);
     this.historyColumns = context.workspaceState.get<{ tree: number; detail: number }>('historyColumns');
     this.favorites = context.workspaceState.get<string[]>('favoriteBranches', []);
@@ -186,6 +189,8 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.rollback', () => this.guard(() => this.rollback(this.rowSelection.size ? this.fileGroups([...this.rowSelection]) : this.selectedChanges()))),
       vscode.commands.registerCommand('ideaHabits.updateProject', () => this.guard(() => this.updateProject())),
       vscode.commands.registerCommand('ideaHabits.showOutput', () => this.output.show()),
+      ...['new', 'rename', 'delete', 'default', 'move'].map(action => vscode.commands.registerCommand(`ideaHabits.changeList.${action}`,
+        (target?: Record<string, unknown>) => this.guard(() => this.changeListAction(action, target ?? {})))),
       vscode.commands.registerCommand('ideaHabits.gitFile.clone', () => this.busy ? undefined : vscode.commands.executeCommand('git.clone')),
       vscode.commands.registerCommand('ideaHabits.commitView.stash', () => this.guard(() => this.showStashTab())),
       vscode.commands.registerCommand('ideaHabits.commitView.log', () => vscode.commands.executeCommand('ideaHabits.history.focus')),
@@ -224,6 +229,7 @@ class Controller implements vscode.Disposable {
     for (const repo of repos) {
       const id = repo.rootUri.toString();
       this.invalidateHistory(id);
+      this.changeLists.sync(id, this.git.scmState(repo).changes, !this.operations.hasPending(id));
     }
     this.sendChanges();
     this.historyView.post({ type: 'operations', operations: this.operations.snapshot, busy: this.busy });
@@ -246,6 +252,42 @@ class Controller implements vscode.Disposable {
       const files = groups.get(repo) ?? []; files.push(change); groups.set(repo, files);
     }
     return [...groups].map(([repo, files]) => ({ repo, files }));
+  }
+
+  private async changeListAction(action: string, data: Record<string, unknown>): Promise<void> {
+    if (this.busy) return;
+    const id = typeof data.listId === 'string' ? data.listId : this.changeLists.state.activeId;
+    if (action === 'activate') {
+      await this.changeLists.message(this.draft);
+      await this.changeLists.activate(id); this.draft = this.changeLists.active.message;
+    } else if (action === 'new' || action === 'rename') {
+      const value = await vscode.window.showInputBox({ title: action === 'new' ? '新建变更列表' : '重命名变更列表',
+        value: action === 'rename' ? this.changeLists.get(id).name : '',
+        validateInput: value => { try { this.changeLists.checkName(value, action === 'rename' ? id : undefined); return undefined; } catch (error) { return errorText(error); } } });
+      if (value === undefined) return;
+      if (action === 'new') await this.changeLists.create(value); else await this.changeLists.rename(id, value);
+    } else if (action === 'default') await this.changeLists.setDefault(id, this.viewStates().flatMap(repo => repo.changes));
+    else if (action === 'delete') {
+      const list = this.changeLists.get(id);
+      if (await vscode.window.showWarningMessage(`删除变更列表“${list.name}”？`, { modal: true,
+        detail: '文件修改会移到默认变更列表，不会丢弃。' }, '删除') !== '删除') return;
+      await this.changeLists.remove(id); this.draft = this.changeLists.active.message;
+    } else if (action === 'move') {
+      const ids = Array.isArray(data.changeIds) ? data.changeIds.filter((id): id is string => typeof id === 'string') :
+        [...(this.rowSelection.size ? this.rowSelection : this.selected)];
+      const groups = this.fileGroups(ids);
+      const picked = await vscode.window.showQuickPick(this.changeLists.state.lists.map(list => ({ label: list.name, id: list.id })),
+        { title: '移动到变更列表', placeHolder: `选中的 ${ids.length} 个文件` });
+      if (!picked) return;
+      await this.operations.each('移动文件到变更列表', groups.map(group => group.repo), async repo => {
+        const untracked = groups.find(group => group.repo === repo)!.files.filter(file => file.untracked);
+        if (untracked.length) await this.git.add(repo, untracked);
+        return '文件已准备就绪';
+      });
+      await this.changeLists.move(groups.flatMap(group => group.files), picked.id);
+      await this.refreshAll();
+    }
+    this.sendChanges();
   }
 
   /* The context-menu commands receive the file URI (Explorer) or fall back to the active editor. */
@@ -405,6 +447,7 @@ class Controller implements vscode.Disposable {
     const saved = [...this.bufferedEdits].filter(([, edit]) => edit.repoId === id && edit.savedVersion !== undefined)
       .map(([document, edit]) => ({ document, edit, version: edit.savedVersion }));
     await repo.status();
+    this.changeLists.sync(id, this.git.scmState(repo).changes, !this.busy && !this.operations.hasPending(id));
     if (!saved.length || this.disposed || this.repos.get(id) !== repo) return;
     const state = this.git.scmState(repo);
     const diskIds = new Set(state.changes.map(change => change.id));
@@ -425,6 +468,7 @@ class Controller implements vscode.Disposable {
       this.queueHistory();
     } else if (!removedBuffer && JSON.stringify(previous.changes) === JSON.stringify(state.changes)) return;
     this.states.set(state.id, state);
+    this.changeLists.sync(state.id, state.changes, !this.operations.busy && !this.operations.hasPending(state.id));
     this.pruneSelection();
     this.sendChanges();
   }
@@ -439,7 +483,7 @@ class Controller implements vscode.Disposable {
       for (const { change } of this.bufferedEdits.values()) {
         if (change?.repoId === state.id && !files.has(change.id)) files.set(change.id, change);
       }
-      return { ...state, changes: [...files.values()] };
+      return { ...state, changes: [...files.values()].map(file => ({ ...file, changelistId: this.changeLists.listOf(file) })) };
     });
   }
 
@@ -455,6 +499,7 @@ class Controller implements vscode.Disposable {
     this.commitView.post({
       type: 'changes', repos: states, selected: [...this.selected], partial: [...this.partials.keys()],
       draft: this.draft, recent: this.recent, busy: this.busy, notice: this.notice,
+      changeLists: this.changeLists.state.lists, activeList: this.changeLists.state.activeId, defaultList: this.changeLists.state.defaultId,
       operations: this.operations.snapshot,
       discovering: this.states.size < this.repos.size
     });
@@ -791,7 +836,7 @@ class Controller implements vscode.Disposable {
       if (selection === this.selected) this.draft = '';
       await Promise.all([
         this.context.workspaceState.update('recentMessages', this.recent),
-        this.context.workspaceState.update('draft', '')
+        this.changeLists.message(this.draft)
       ]);
       this.notice = `已提交 ${completed.length} 个仓库`;
       await vscode.window.showInformationMessage(`已提交：${completed.map(repo => path.basename(repo.rootUri.fsPath)).join('、')}`);
@@ -1129,6 +1174,7 @@ class Controller implements vscode.Disposable {
       case 'rendered': log(`webview rendered: ${kind} ${JSON.stringify(data)}`); break;
       case 'webviewError': log(`webview error: ${kind} ${String(data.message)}`); break;
       case 'refresh': if (kind === 'commit') await this.refreshAll(); else await this.loadHistory(true); break;
+      case 'changeListAction': if (kind === 'commit' && typeof data.action === 'string') await this.changeListAction(data.action, data); break;
       case 'fileAction': {
         if (this.busy || kind !== 'commit' || !FILE_ACTIONS.includes(data.action as FileAction) || !Array.isArray(data.ids) || !data.ids.every((id): id is string => typeof id === 'string')) return;
         await this.fileMenu.runMany(data.action as FileAction, this.fileGroups(data.ids)); break;
@@ -1180,8 +1226,10 @@ class Controller implements vscode.Disposable {
       }
       case 'draft': {
         if (typeof data.value !== 'string' || this.busy) return;
-        this.draft = data.value;
-        await this.context.workspaceState.update('draft', this.draft);
+        const id = typeof data.listId === 'string' ? data.listId : this.changeLists.state.activeId;
+        this.changeLists.get(id).message = data.value;
+        if (id === this.changeLists.state.activeId) this.draft = data.value;
+        await this.changeLists.save();
         break;
       }
       case 'openDiff': await this.openChange(data.id); break;

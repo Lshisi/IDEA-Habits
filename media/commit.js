@@ -5,8 +5,9 @@
     fullName, formatDate, ideaIcon, showMenu, ready, renderOperations } = window.ideaKit;
   /* IDEA-style commit tool window: changelist group → repository → file, one indent step per level.
    * Unversioned files form their own group, like IDEA's "Unversioned Files" changelist. */
-  const GROUPS = [
-    { key: 'changes', title: '更改', accepts: file => !file.untracked },
+  const changeGroups = () => [
+    ...state.changeLists.map(list => ({ key: list.id, title: list.name + (list.id === state.defaultList ? '（默认）' : ''),
+      accepts: file => !file.untracked && file.changelistId === list.id })),
     { key: 'unversioned', title: '未版本控制的文件', accepts: file => file.untracked }
   ];
   const TABS = [['commit', '提交'], ['shelf', '搁置'], ['stash', '贮藏']];
@@ -17,7 +18,7 @@
   const requestedFiles = new Set();
   let tab = TABS.some(([id]) => id === saved.tab) ? saved.tab : 'commit';
   let state = { repos: [], selected: [], recent: [], draft: '', busy: false, notice: '', discovering: false,
-    operations: [] };
+    changeLists: [{ id: 'default', name: '更改', message: '' }], activeList: 'default', defaultList: 'default', operations: [] };
   let shelves = { repos: [], showRecycled: false };
   let stashes = { repos: [] };
   let activeChangeRow = '';
@@ -41,7 +42,6 @@
       <footer class="commit-footer" id="commit-footer">
         <div class="commit-options"><label id="amend-label"><input type="checkbox" id="amend"> 修改上一次提交</label><select id="recent-messages" aria-label="最近的提交说明"><option value="">最近的说明…</option></select></div>
         <textarea id="commit-message" aria-label="提交说明" placeholder="填写提交说明…" spellcheck="false"></textarea>
-        <div class="selection-summary" id="selection-summary">勾选要提交的文件</div>
         <div class="commit-buttons"><button id="submit" class="primary">提交</button><button id="submit-push" class="secondary">提交并推送…</button></div>
         <div id="commit-notice" class="notice" role="status"></div>
       </footer>
@@ -62,7 +62,8 @@
     message.addEventListener('input', () => {
       state.draft = message.value;
       clearTimeout(draftTimer);
-      draftTimer = setTimeout(() => send('draft', { value: message.value }), 180);
+      const listId = state.activeList;
+      draftTimer = setTimeout(() => send('draft', { value: message.value, listId }), 180);
       updateCommitControls();
     });
     message.addEventListener('keydown', event => {
@@ -75,7 +76,7 @@
       if (event.target.value === '') return;
       message.value = state.recent[Number(event.target.value)];
       state.draft = message.value;
-      send('draft', { value: message.value });
+      send('draft', { value: message.value, listId: state.activeList });
       event.target.value = '';
       updateCommitControls();
     });
@@ -120,13 +121,14 @@
     const tool = (icon, title, run, extra = '') => {
       const node = button('', title, run, 'tool-button' + (extra ? ' ' + extra : ''));
       node.setAttribute('aria-label', title);
-      node.append(tab === 'stash' ? element('span', `codicon codicon-${icon}`) : ideaIcon(icon));
+      node.append(tab === 'stash' || icon.startsWith('codicon:') ? element('span', `codicon codicon-${icon.replace('codicon:', '')}`) : ideaIcon(icon));
       return node;
     };
     if (tab === 'commit') {
       tools.append(tool('refresh', '刷新（Refresh）', () => send('refresh')),
         tool('rollback', '回滚…（Rollback）', () => send('rollback', { ids: actionIds() }), 'rollback-tool'),
-        tool('shelve', '静默搁置（Shelve Silently）', () => send('shelveSilently', { ids: actionIds() }), 'needs-changes'));
+        tool('shelve', '静默搁置（Shelve Silently）', () => send('shelveSilently', { ids: actionIds() }), 'needs-changes'),
+        tool('codicon:new-folder', '新建变更列表…', () => send('changeListAction', { action: 'new' }), 'git-action'));
     } else if (tab === 'shelf') {
       tools.append(tool('unshelve', '取消搁置…（Unshelve）', () => entryTool('shelf', 'unshelve'), 'needs-entry'));
     } else {
@@ -166,7 +168,7 @@
         if (expand) expandedEntries.add(entry.id); else expandedEntries.delete(entry.id);
       }
     } else {
-      for (const group of GROUPS) {
+      for (const group of changeGroups()) {
         if (expand) collapsedGroups.delete(group.key); else collapsedGroups.add(group.key);
         for (const repo of state.repos) {
           const key = `${repo.id}:${group.key}`;
@@ -205,7 +207,7 @@
   function requestCommit(push) {
     if (state.busy || !state.selected.length || !byId('commit-message').value.trim()) return;
     clearTimeout(draftTimer);
-    send('draft', { value: byId('commit-message').value });
+    send('draft', { value: byId('commit-message').value, listId: state.activeList });
     send('commit', { push, amend: byId('amend').checked });
   }
 
@@ -321,18 +323,19 @@
     const partial = new Set(state.partial);
     const repos = state.repos.map((repo, index) => ({ ...repo, index }));
     let displayed = 0;
-    for (const group of GROUPS) {
+    for (const group of changeGroups()) {
       const members = repos.map(repo => ({ ...repo, changes: repo.changes.filter(group.accepts) }))
-        .filter(repo => repo.changes.length || (group.key === 'changes' && repo.error));
-      const files = members.flatMap(repo => repo.changes).filter(file => !file.conflict);
-      if (!members.length) continue;
-      displayed++;
+        .filter(repo => repo.changes.length || (group.key === state.defaultList && repo.error));
+      const files = members.flatMap(repo => repo.changes);
+      const selectable = files.filter(file => !file.conflict);
+      if (!members.length && group.key === 'unversioned') continue;
+      if (members.length) displayed++;
       const open = !collapsedGroups.has(group.key);
-      const checkedCount = files.filter(file => selected.has(file.id)).length;
-      const root = changeGroupRow('changes-root', group.key, 1, open, files);
+      const checkedCount = selectable.filter(file => selected.has(file.id)).length;
+      const root = changeGroupRow('changes-root', group.key, 1, open, files, group.key);
       root.append(caret(open, group.key, collapsedGroups, rerenderChanges),
-        checkbox(files.length > 0 && checkedCount === files.length, checkedCount > 0 && (checkedCount < files.length || files.some(file => partial.has(file.id))),
-          checked => send('select', { ids: files.map(file => file.id), checked }), state.busy || !files.length),
+        checkbox(selectable.length > 0 && checkedCount === selectable.length, checkedCount > 0 && (checkedCount < selectable.length || selectable.some(file => partial.has(file.id))),
+          checked => send('select', { ids: selectable.map(file => file.id), checked }), state.busy || !selectable.length),
         element('span', 'root-title', group.title),
         element('span', 'muted', `${members.reduce((count, repo) => count + repo.changes.length, 0)} 个文件`));
       container.append(root);
@@ -346,7 +349,7 @@
         const count = validFiles.filter(file => selected.has(file.id)).length;
         const repoRow = `${repo.id}:${group.key}`;
         const expanded = !collapsed.has(repoRow);
-        const header = changeGroupRow('repo-header', repoRow, 2, expanded, validFiles);
+        const header = changeGroupRow('repo-header', repoRow, 2, expanded, repo.changes, group.key);
         header.append(caret(expanded, `${repo.id}:${group.key}`, collapsed, rerenderChanges),
           checkbox(validFiles.length > 0 && count === validFiles.length, count > 0 && (count < validFiles.length || validFiles.some(file => partial.has(file.id))),
             checked => send('select', { ids: validFiles.map(file => file.id), checked }), state.busy || !validFiles.length),
@@ -409,8 +412,6 @@
     updateToolbarState();
     const selected = new Set(state.selected);
     const repos = state.repos.filter(repo => repo.changes.some(file => selected.has(file.id)));
-    byId('selection-summary').textContent = state.selected.length ?
-      `已选 ${state.selected.length} 个文件 · ${repos.length} 个仓库` : '勾选要提交的文件';
     const disabled = state.busy || !state.selected.length || !byId('commit-message').value.trim();
     byId('submit').disabled = disabled;
     byId('submit-push').disabled = disabled;
@@ -592,9 +593,11 @@
 
   on('commitViewOption', message => viewOptions().find(item => item.id === message.option)?.run());
   on('changes', message => {
+    const changedList = state.activeList !== message.activeList;
     state = message;
     const textarea = byId('commit-message');
-    if (textarea.value !== message.draft && (document.activeElement !== textarea || !message.draft)) textarea.value = message.draft;
+    if (textarea.value !== message.draft && (changedList || document.activeElement !== textarea || !message.draft)) textarea.value = message.draft;
+    renderOperations(byId('commit-operations'), state.operations, state.busy);
     const recent = byId('recent-messages');
     recent.replaceChildren(new Option('最近的说明…', ''));
     state.recent.forEach((text, index) => recent.add(new Option(text.split('\n')[0], String(index))));

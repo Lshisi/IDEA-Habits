@@ -463,6 +463,36 @@
         "title": "标记冲突已解决",
         "category": "IDEA Habits",
         "enablement": "!commitBusy && conflict"
+      },
+      {
+        "command": "ideaHabits.changeList.new",
+        "title": "新建变更列表…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.changeList.rename",
+        "title": "重命名变更列表…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.changeList.delete",
+        "title": "删除变更列表…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy && !defaultChangelist"
+      },
+      {
+        "command": "ideaHabits.changeList.default",
+        "title": "设为默认变更列表",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy && !defaultChangelist"
+      },
+      {
+        "command": "ideaHabits.changeList.move",
+        "title": "移动到变更列表…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy && !conflict && !commitGroupEmpty"
       }
     ],
     "viewsContainers": {
@@ -603,6 +633,11 @@
           "group": "4_patch@4"
         },
         {
+          "command": "ideaHabits.changeList.move",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && !conflict",
+          "group": "4_patch@5"
+        },
+        {
           "command": "ideaHabits.gitFile.resolve",
           "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && conflict",
           "group": "0_conflict@1"
@@ -611,6 +646,26 @@
           "command": "ideaHabits.gitFile.markResolved",
           "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && conflict",
           "group": "0_conflict@2"
+        },
+        {
+          "command": "ideaHabits.changeList.new",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitGroup",
+          "group": "7_list@1"
+        },
+        {
+          "command": "ideaHabits.changeList.rename",
+          "when": "webviewId == ideaHabits.changes && changelistRoot",
+          "group": "7_list@2"
+        },
+        {
+          "command": "ideaHabits.changeList.default",
+          "when": "webviewId == ideaHabits.changes && changelistRoot",
+          "group": "7_list@3"
+        },
+        {
+          "command": "ideaHabits.changeList.delete",
+          "when": "webviewId == ideaHabits.changes && changelistRoot",
+          "group": "7_list@4"
         }
       ],
       "ideaHabits.gitGroupMenu": [

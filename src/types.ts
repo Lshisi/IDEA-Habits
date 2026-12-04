@@ -37,6 +37,7 @@ export interface Change {
   status: string;
   conflict: boolean;
   untracked: boolean;
+  changelistId?: string;
 }
 
 export interface RepoState {
@@ -147,4 +148,16 @@ export interface GitOperationResult {
   remote?: string;
   success: boolean;
   message: string;
+}
+export interface ChangeList {
+  id: string;
+  name: string;
+  message: string;
+}
+export interface ChangeListState {
+  lists: ChangeList[];
+  defaultId: string;
+  activeId: string;
+  nextId: number;
+  assignments: Record<string, string>;
 }
