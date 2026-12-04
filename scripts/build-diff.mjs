@@ -18,3 +18,6 @@ await copyFile('node_modules/vscode-oniguruma/release/onig.wasm', 'dist/onig.was
 for (const [name, file] of [['diff', 'LICENSE'], ['jsonc-parser', 'LICENSE.md'], ['vscode-textmate', 'LICENSE.md'], ['vscode-textmate', 'ThirdPartyNotices.txt'], ['vscode-oniguruma', 'LICENSE.txt'], ['vscode-oniguruma', 'NOTICES.txt']]) {
   await copyFile(`node_modules/${name}/${file}`, `dist/${name}-${file === 'LICENSE' ? 'LICENSE.txt' : file}`);
 }
+for (const name of ['@codemirror/state', '@codemirror/view', '@codemirror/commands', '@codemirror/search', '@codemirror/language', '@codemirror/collab', '@codemirror/streamparser', '@lezer/common', '@lezer/highlight', '@lezer/lr', '@marijn/find-cluster-break', 'crelt', 'style-mod', 'w3c-keyname']) {
+  await copyFile(`node_modules/${name}/LICENSE`, `dist/${name.replaceAll('/', '-')}-LICENSE.txt`);
+}

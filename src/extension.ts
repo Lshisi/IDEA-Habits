@@ -178,6 +178,7 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.open', () => vscode.commands.executeCommand('ideaHabits.changes.focus')),
       vscode.commands.registerCommand('ideaHabits.log', () => this.toggleHistory()),
       vscode.commands.registerCommand('ideaHabits.diff.goToSource', () => this.diff.goToSource()),
+      vscode.commands.registerCommand('ideaHabits.diff.save', () => this.diff.save()),
       vscode.commands.registerCommand('ideaHabits.refresh', async () => { await this.refreshAll(); await this.loadHistory(true); }),
       vscode.commands.registerCommand('ideaHabits.layout', () => this.layout.apply()),
       vscode.commands.registerCommand('ideaHabits.restoreLayout', () => this.layout.restore()),

@@ -1,8 +1,10 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { GitClient, errorText } from './git';
 import { compareLines, HunkSnapshot, originalLines, PartialFile, peerLine } from './lineChanges';
 import { DiffTheme } from './diffTheme';
+import { DiffDocument } from './diffDocument';
 import { Change, GitApi, NativeRepository } from './types';
 
 export const EMPTY_SCHEME = 'idea-habits-empty';
@@ -38,7 +40,7 @@ function sideInfo(uri: vscode.Uri) {
   return { label: '当前版本', path: vscode.workspace.asRelativePath(uri) };
 }
 
-interface DiffSide { label: string; path: string; empty?: boolean; binary?: boolean; language?: string; encoding?: string; text?: string; dirty?: boolean }
+interface DiffSide { label: string; path: string; empty?: boolean; binary?: boolean; language?: string; encoding?: string; text?: string; dirty?: boolean; editable?: boolean }
 
 async function readSide(uri: vscode.Uri): Promise<DiffSide> {
   const info = sideInfo(uri);
@@ -65,6 +67,10 @@ class DiffPanel {
   private readonly listeners: vscode.Disposable[] = [];
   private snapshot?: HunkSnapshot;
   private displayedSource?: { text: string; comparison: Comparison; revision: number };
+  private editor?: DiffDocument;
+  private editorSequence = 0;
+  private flushSequence = 0;
+  private readonly flushRequests = new Map<number, { resolve: () => void; reject: (error: Error) => void }>();
   readonly panel: vscode.WebviewPanel;
 
   constructor(extension: vscode.Uri, readonly type: string, private comparison: Comparison, private readonly selection: CommitSelection, private readonly theme: DiffTheme, onDispose: () => void) {
@@ -77,15 +83,38 @@ class DiffPanel {
     panel.onDidDispose(() => {
       this.disposed = true;
       if (this.timer) clearTimeout(this.timer);
+      this.editor?.dispose();
+      for (const request of this.flushRequests.values()) request.reject(new Error('差异窗口已关闭。'));
+      this.flushRequests.clear();
       this.listeners.forEach(listener => listener.dispose());
       onDispose();
     });
     panel.webview.onDidReceiveMessage(async message => {
       try {
         if (message?.type === 'ready') { this.ready = true; await this.refresh(); return; }
+        if (message?.type === 'flushed') {
+          const request = this.flushRequests.get(message.request);
+          this.flushRequests.delete(message.request);
+          if (message.error) request?.reject(new Error(message.error)); else request?.resolve();
+          return;
+        }
+        const editor = this.editor;
+        if (message?.type === 'edit') {
+          if (editor && editor.session === message.session) editor.receive(message);
+          else await this.panel.webview.postMessage({ type: 'editorAck', session: message.session, request: message.request, error: '源文件已关闭或当前版本已变为只读。' });
+          return;
+        }
+        if (message?.type === 'save') {
+          if (!editor || editor.session !== message.session) throw new Error('当前文件已不再可编辑，请先保留尚未同步的内容。');
+          await editor.save(); return;
+        }
         if (message?.type === 'source') {
+          if (!Number.isInteger(message.line) || !Number.isInteger(message.column)) return;
+          if (editor && editor.session === message.session && editor.document.uri.toString() === this.comparison.source.toString()) {
+            await this.openSource(editor.document.getText(), message.line, message.column); return;
+          }
           const source = this.displayedSource;
-          if (source && source.revision === message.revision && source.comparison === this.comparison && Number.isInteger(message.line) && Number.isInteger(message.column)) {
+          if (source && source.revision === message.revision && source.comparison === this.comparison) {
             await this.openSource(source.text, message.line, message.column);
           }
           return;
@@ -116,14 +145,18 @@ class DiffPanel {
       if (this.timer) clearTimeout(this.timer);
       this.timer = setTimeout(() => void this.refresh(), 180);
     }, undefined, this.listeners);
+    vscode.workspace.onDidSaveTextDocument(document => {
+      if (document.uri.toString() === this.comparison.right.toString()) void this.refresh();
+    }, undefined, this.listeners);
     theme.onDidChange(() => void this.refresh(), undefined, this.listeners);
     const asset = (folder: vscode.Uri, name: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(folder, name));
     const origin = panel.webview.cspSource;
+    const nonce = randomBytes(16).toString('base64');
     panel.webview.html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${origin}; font-src ${origin}; script-src ${origin}; img-src ${origin};">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${origin} 'nonce-${nonce}'; font-src ${origin}; script-src ${origin}; img-src ${origin};">
       <link rel="stylesheet" href="${asset(media, 'style.css')}"><link rel="stylesheet" href="${asset(media, 'codicon.css')}">
-      <link rel="stylesheet" href="${asset(media, 'diff.css')}"></head><body><main id="app"></main>
+      <link rel="stylesheet" href="${asset(media, 'diff.css')}"></head><body><main id="app" data-nonce="${nonce}"></main>
       <script src="${asset(dist, 'diffView.js')}"></script></body></html>`;
   }
 
@@ -151,6 +184,8 @@ class DiffPanel {
     if (this.displayedSource?.comparison === this.comparison) void this.panel.webview.postMessage({ type: 'requestSource', revision: this.displayedSource.revision });
   }
 
+  requestSave(): void { if (this.editor) void this.panel.webview.postMessage({ type: 'requestSave' }); }
+
   private async revertHunk(index: number): Promise<void> {
     const { changeId, left, right } = this.comparison;
     const snapshot = this.snapshot;
@@ -169,11 +204,18 @@ class DiffPanel {
     if (!await vscode.workspace.applyEdit(edit)) throw new Error('文件已变化，请重新选择差异。');
   }
 
-  show(comparison: Comparison): Promise<void> {
+  async show(comparison: Comparison): Promise<void> {
+    if (this.ready && this.editor) {
+      const request = ++this.flushSequence;
+      await new Promise<void>((resolve, reject) => {
+        this.flushRequests.set(request, { resolve, reject });
+        void this.panel.webview.postMessage({ type: 'flush', request });
+      });
+    }
     this.comparison = comparison;
     this.panel.title = comparison.title;
     this.panel.reveal(this.panel.viewColumn);
-    return this.refresh();
+    await this.refresh();
   }
 
   updateSelection(): void {
@@ -190,6 +232,21 @@ class DiffPanel {
     const identity = JSON.stringify([left.toString(), right.toString()]);
     try {
       const [before, after] = await Promise.all([readSide(left), readSide(right)]);
+      if (this.disposed || revision !== this.revision) return;
+      const writable = right.scheme === 'file' && !after.binary && vscode.workspace.fs.isWritableFileSystem(right.scheme) === true &&
+        (await vscode.workspace.fs.stat(right)).permissions !== vscode.FilePermission.Readonly;
+      if (this.disposed || revision !== this.revision) return;
+      if (writable) {
+        const document = await vscode.workspace.openTextDocument(right);
+        if (this.disposed || revision !== this.revision) return;
+        if (this.editor?.document !== document) {
+          this.editor?.dispose();
+          this.editor = new DiffDocument(document, ++this.editorSequence, message => { void this.panel.webview.postMessage(message); });
+        }
+        after.text = document.getText();
+        after.dirty = document.isDirty;
+        after.editable = true;
+      } else { this.editor?.dispose(); this.editor = undefined; }
       if (!this.disposed && revision === this.revision) {
         const source = after.empty ? before : after;
         this.displayedSource = source.text === undefined ? undefined : { text: source.text, comparison: this.comparison, revision };
@@ -198,7 +255,7 @@ class DiffPanel {
           this.snapshot = { before: before.text, after: after.text, encoding: after.encoding ?? 'utf8', blocks: compareLines(before.text, after.text).blocks };
         }
         const inclusion = this.comparison.changeId ? this.selection.get(this.comparison.changeId, this.snapshot) : undefined;
-        await this.panel.webview.postMessage({ type: 'diff', mode, revision, identity, left: before, right: after, blocks: this.snapshot?.blocks, inclusion });
+        await this.panel.webview.postMessage({ type: 'diff', mode, revision, identity, left: before, right: after, blocks: this.snapshot?.blocks, inclusion, editor: this.editor?.snapshot });
         const current = () => !this.disposed && revision === this.revision;
         for (const [side, document] of [['left', before], ['right', after]] as const) {
           if (document.text === undefined || !document.language || !current()) continue;
@@ -239,6 +296,8 @@ export class SharedDiffEditor implements vscode.Disposable {
   updateSelection(): void { for (const session of this.panels) session.updateSelection(); }
 
   goToSource(): void { for (const session of this.panels) if (session.panel.active) session.requestSource(); }
+
+  save(): void { for (const session of this.panels) if (session.panel.active) session.requestSave(); }
 
   dispose(): void { for (const session of this.panels) session.panel.dispose(); this.theme.dispose(); }
 }

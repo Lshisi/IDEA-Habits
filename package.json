@@ -57,6 +57,12 @@
     "package": "npm run compile && node scripts/package.mjs"
   },
   "devDependencies": {
+    "@codemirror/collab": "^6.1.1",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
     "@types/node": "^22.18.0",
     "@types/vscode": "^1.100.0",
     "@vscode/codicons": "^0.0.46-24",
@@ -83,6 +89,11 @@
       {
         "command": "ideaHabits.diff.goToSource",
         "title": "从差异跳转到源文件",
+        "category": "Git"
+      },
+      {
+        "command": "ideaHabits.diff.save",
+        "title": "保存差异中的当前文件",
         "category": "Git"
       },
       {
@@ -714,6 +725,10 @@
           "when": "activeWebviewPanelId =~ /^ideaHabits\\.diff\\./"
         },
         {
+          "command": "ideaHabits.diff.save",
+          "when": "activeWebviewPanelId =~ /^ideaHabits\\.diff\\./"
+        },
+        {
           "command": "ideaHabits.openRecentProject"
         },
         {
@@ -923,6 +938,12 @@
     ],
     "description": "IDEA-style Commit tool window, Git Log, Maven tool window, workbench layout and project switching for developers who know IntelliJ IDEA.",
     "keybindings": [
+      {
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "command": "ideaHabits.diff.save",
+        "when": "activeWebviewPanelId =~ /^ideaHabits\\.diff\\./ && editorAreaFocus"
+      },
       {
         "key": "f4",
         "command": "ideaHabits.diff.goToSource",

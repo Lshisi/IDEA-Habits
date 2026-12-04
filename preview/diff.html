@@ -28,10 +28,36 @@ const after = before.replace('import java.util.List;', 'import java.time.ZoneId;
 const file = { path: 'src/main/java/report/WeeklyReportService.java', language: 'java' };
 const working = !new URLSearchParams(location.search).has('history');
 const selection = { selected: false, enabled: true, chunks: true };
-const deliver = data => window.dispatchEvent(new MessageEvent('message', { data }));
+let current = after;
+let revision = 0;
+let editorVersion = 0;
+let dirty = false;
+const deliver = data => queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { data })));
+const show = () => deliver({ type: 'diff', identity: 'report', revision: ++revision, mode: working ? 'working' : 'preview',
+  left: { ...file, label: working ? 'HEAD' : 'e04aaef1', text: before },
+  right: { ...file, label: working ? '当前版本' : '7a64f1de', text: current, dirty },
+  editor: working ? { session: 1, version: editorVersion, tabSize: 4, insertSpaces: true } : undefined,
+  inclusion: working ? selection : undefined });
+const apply = changes => {
+  let offset = 0;
+  const parts = [];
+  for (const section of changes) {
+    if (typeof section === 'number') { parts.push(current.slice(offset, offset + section)); offset += section; }
+    else { offset += section[0]; parts.push(section.slice(1).join('\n')); }
+  }
+  current = parts.join('');
+};
 window.acquireVsCodeApi = () => ({ getState: () => ({}), setState: () => {}, postMessage(message) {
-  if (message.type === 'ready') deliver({ type: 'diff', identity: 'report', revision: 1, mode: working ? 'working' : 'preview',
-    left: { ...file, label: working ? 'HEAD' : 'e04aaef1', text: before }, right: { ...file, label: working ? '当前版本' : '7a64f1de', text: after }, inclusion: working ? selection : undefined });
+  if (message.type === 'ready') show();
+  if (message.type === 'edit') {
+    const start = editorVersion;
+    for (const update of message.updates) { apply(update.changes); editorVersion++; }
+    dirty = true;
+    deliver({ type: 'editorUpdates', session: 1, version: start, updates: message.updates, dirty });
+    deliver({ type: 'editorAck', session: 1, request: message.request });
+    show();
+  }
+  if (message.type === 'save') { dirty = false; deliver({ type: 'editorDirty', session: 1, dirty }); }
   if (message.type === 'includeHunk' || message.type === 'includeFile') {
     if (message.type === 'includeFile') { selection.selected = message.selected; delete selection.included; }
     else {
@@ -39,7 +65,7 @@ window.acquireVsCodeApi = () => ({ getState: () => ({}), setState: () => {}, pos
       if (message.checked) items.add(message.index); else items.delete(message.index);
       selection.included = [...items]; selection.selected = !!items.size;
     }
-    deliver({ type: 'selection', revision: 1, inclusion: selection });
+    deliver({ type: 'selection', revision, inclusion: selection });
   }
 } });
 </script><script src="../dist/diffView.js"></script></body></html>
