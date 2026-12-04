@@ -12,10 +12,11 @@ import { MavenTools } from './maven';
 import { MavenView } from './mavenTree';
 import { BranchAction, GitActions, RefRepo } from './actions';
 import { ChangeGroup, FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
-import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RepoState, ShelvedChangeList, StashEntry } from './types';
+import { Branch, Change, Commit, GitApi, GitStatusAction, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RepoState, ShelvedChangeList, StashEntry } from './types';
 import { ChangeLists } from './changelists';
 import { GitOperations } from './gitOperations';
 import { PushView } from './push';
+import { GitStatus } from './gitStatus';
 
 type ViewKind = 'commit' | 'history';
 
@@ -93,6 +94,7 @@ class Controller implements vscode.Disposable {
   private readonly actions: GitActions;
   private readonly fileMenu: FileMenu;
   private readonly operations: GitOperations;
+  private readonly gitStatus: GitStatus;
   private readonly pushView: PushView;
   private readonly changeLists: ChangeLists;
   private readonly repos = new Map<string, NativeRepository>();
@@ -138,6 +140,7 @@ class Controller implements vscode.Disposable {
     this.git = new GitClient(api, output);
     this.changeLists = new ChangeLists(context.workspaceState);
     this.operations = new GitOperations(this.git, context.workspaceState, repos => this.operationChanged(repos), () => this.localBusy);
+    this.gitStatus = new GitStatus(this.git, () => [...this.repos.values()], (action, repos) => this.guard(() => this.statusAction(action, repos)));
     this.diff = new SharedDiffEditor(context.extensionUri, {
       get: (id, snapshot) => {
         for (const state of this.viewStates()) {
@@ -242,6 +245,7 @@ class Controller implements vscode.Disposable {
       this.changeLists.sync(id, this.git.scmState(repo).changes, !this.operations.hasPending(id));
     }
     this.sendChanges();
+    if (repos.length) void this.gitStatus.refresh(repos);
     this.historyView.post({ type: 'operations', operations: this.operations.snapshot, busy: this.busy });
     if (repos.length) await this.loadHistory();
   }
@@ -253,6 +257,18 @@ class Controller implements vscode.Disposable {
     const picked = await vscode.window.showQuickPick(repos.map(repo => ({ label: repoName(repo), description: repo.state.HEAD?.name,
       detail: repo.rootUri.fsPath, picked: true, repo })), { title, canPickMany: true, placeHolder: '选择本次操作的仓库' });
     return picked?.map(item => item.repo) ?? [];
+  }
+
+  private async statusAction(action: GitStatusAction, repos: NativeRepository[]): Promise<void> {
+    if (!repos.length) return;
+    if (action === 'refresh') {
+      await Promise.all(repos.map(repo => this.refreshRepo(repo)));
+      await this.gitStatus.refresh(repos);
+      for (const repo of repos) this.invalidateHistory(repo.rootUri.toString());
+      await this.loadHistory(true);
+    } else if (action === 'update') await this.updateProject(repos);
+    else if (action === 'changes') await vscode.commands.executeCommand('ideaHabits.changes.focus');
+    else await this.projectGitAction(action, repos);
   }
 
   private async projectGitAction(action: 'fetch' | 'push' | 'branches' | 'newBranch' | 'merge' | 'rebase' | 'remotes' | 'newTag' | 'stash', repos?: NativeRepository[]): Promise<void> {
@@ -389,11 +405,12 @@ class Controller implements vscode.Disposable {
       this.historyView.post({ type: 'operations', operations: this.operations.snapshot, busy: this.busy });
     }, error => this.output.appendLine(errorText(error)));
     const listeners = [repo.state.onDidChange(() => {
-      this.acceptState(this.git.scmState(repo)); updateOperation();
+      this.acceptState(this.git.scmState(repo)); updateOperation(); void this.gitStatus.refresh([repo]);
     })];
     const subscription = new vscode.Disposable(() => listeners.forEach(listener => listener.dispose()));
     this.subscriptions.set(id, subscription);
     this.acceptState(this.git.scmState(repo));
+    void this.gitStatus.refresh([repo]);
     updateOperation();
     for (const document of vscode.workspace.textDocuments) {
       if (document.isDirty && this.api.getRepository(document.uri)?.rootUri.toString() === id) void this.trackBuffer(document);
@@ -406,6 +423,7 @@ class Controller implements vscode.Disposable {
       const invalidate = (uri: vscode.Uri) => {
         if (uri.fsPath === stashLog) { this.commitView.post({ type: 'stashChanged' }); return; }
         this.invalidateHistory(id);
+        void this.gitStatus.refresh([repo]);
         if (!this.historyRepo || this.historyRepo === id) this.queueHistory();
       };
       listeners.push(watcher, watcher.onDidChange(invalidate), watcher.onDidCreate(invalidate), watcher.onDidDelete(invalidate));
@@ -433,6 +451,7 @@ class Controller implements vscode.Disposable {
     this.logPages.delete(id);
     this.authorLists.delete(id);
     this.operations.remove(repo);
+    this.gitStatus.remove(repo);
     if (this.historyRepo === id) { this.historyRepo = ''; }
     this.pruneSelection();
     this.sendChanges();
@@ -508,7 +527,11 @@ class Controller implements vscode.Disposable {
 
   private invalidateHistory(id: string): void { this.branchLists.delete(id); this.logPages.delete(id); this.authorLists.delete(id); }
 
-  private async refreshAll(): Promise<void> { await Promise.all([...this.repos.values()].map(repo => this.refreshRepo(repo))); }
+  private async refreshAll(): Promise<void> {
+    const repos = [...this.repos.values()];
+    await Promise.all(repos.map(repo => this.refreshRepo(repo)));
+    await this.gitStatus.refresh(repos);
+  }
 
   private viewStates(): RepoState[] {
     return [...this.states.values()].map(state => {
@@ -530,6 +553,7 @@ class Controller implements vscode.Disposable {
     const states = this.viewStates();
     this.diff.updateSelection();
     this.pushView.updateState();
+    this.gitStatus.update(states, this.busy, this.operations.snapshot);
     void vscode.commands.executeCommand('setContext', 'commitBusy', this.busy);
     void vscode.commands.executeCommand('setContext', 'commitNoRepository', states.length === 0);
     this.commitView.post({
@@ -1333,6 +1357,7 @@ class Controller implements vscode.Disposable {
     this.saveRefreshTimers.clear();
     this.diff.dispose();
     this.pushView.dispose();
+    this.gitStatus.dispose();
     this.logCancellation?.cancel(); this.logCancellation?.dispose();
     if (this.logTimer) clearTimeout(this.logTimer);
     for (const subscription of this.subscriptions.values()) subscription.dispose();

@@ -14,3 +14,17 @@ Editor changes use VS Code workspace edits. CodeMirror's collaboration support r
 
 The existing syntax theme, diff ribbons, overview markers, synchronized scrolling, hunk inclusion and confirmed hunk restoration remain in the comparison. Hunk controls wait for the displayed comparison to match the document after an edit.
 
+## Git Stat
+
+The `Git Stat`, `Δ/no remote` status-bar widget shown in the reference is from [GitToolBox](https://plugins.jetbrains.com/plugin/7499-gittoolbox). Its marketplace description documents changed-file counts, upstream ahead/behind counts, status-bar details and repository actions. The project's public issue tracker also identifies the [Git Stat widget](https://github.com/zielu/GitToolBox/issues/283) and the [no remote branch state](https://github.com/zielu/GitToolBox/issues/206). These are public behavior references; this implementation does not use private GitToolBox source.
+
+IDEA Habits displays the workspace's total changed-file count as `Δ`, with details for each repository. Counts include untracked files and unsaved working-document changes. Upstream counts are calculated from local references, so they describe the result of the last fetch. Missing upstreams, removed upstream refs, detached HEADs, unborn branches and status-read failures are shown explicitly.
+
+| Action | Behavior |
+| --- | --- |
+| Refresh Status | Refresh local file status and recalculate upstream counts from existing refs. |
+| Fetch | Fetch the selected repositories' remotes through the built-in VS Code Git API, then refresh status and logs. |
+| Update | Choose merge or rebase and the handling of local changes, then fetch and update the selected current branches. |
+| Push | Review the selected repository's outgoing commits and target before pushing. |
+
+VS Code status-bar items expose a command. The command opens a native Quick Pick, with a repository page and Back button for repository actions. Each repository row also has a direct Fetch button. It does not create an IDEA-style floating nested popup outside the VS Code extension API.

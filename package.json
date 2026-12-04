@@ -102,6 +102,11 @@
         "category": "IDEA Habits"
       },
       {
+        "command": "ideaHabits.gitStatus",
+        "title": "Git Stat：仓库状态与操作",
+        "category": "IDEA Habits"
+      },
+      {
         "command": "ideaHabits.layout",
         "title": "应用 IDEA 布局",
         "category": "IDEA Habits"

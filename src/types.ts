@@ -145,6 +145,17 @@ export interface RepositoryOperation {
   conflicts: number;
   pending?: PendingLocalChanges;
 }
+export type GitStatusAction = 'refresh' | 'fetch' | 'update' | 'push' | 'changes';
+export interface GitTrackingStatus {
+  branch?: Branch;
+  loading?: boolean;
+  error?: string;
+}
+export interface GitStatusMenuItem extends vscode.QuickPickItem {
+  id: string;
+  repoId?: string;
+  action?: GitStatusAction;
+}
 export interface GitOperationResult {
   repoName: string;
   remote?: string;
