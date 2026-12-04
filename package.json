@@ -2,7 +2,7 @@
   "name": "idea-habits",
   "displayName": "IDEA Habits",
   "description": "Keep your IntelliJ IDEA habits in VS Code: Commit tool window with changelists, Git Log with branch tree and graph, Maven tool window, IDEA-style layout and project switching.",
-  "version": "1.1.4",
+  "version": "1.1.7",
   "publisher": "lshisi",
   "license": "MIT",
   "engines": {

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.1.7
+
+- Git Log: ⌘/Ctrl+F goes to a hash, branch or tag (typed revisions such as `HEAD~3` work); → and ← on a commit row go to its parent and child, loading further pages when needed. A `Recent` group lists the last five checked-out branches per repository. Local branch menus gained Update, Push, Set Upstream and Unset Upstream. Commit tooltips include the message body.
+- Git Log file history follows renames (`--follow`), lists a renamed file under the name it had in each commit and selects it. The file menu adds Show History, open and annotate at that revision, Apply / Revert Selected Changes, Get, Create Patch and Show All Affected Files; the commit menu adds Create Patch.
+- Push window: per-repository **Push tags** and a **Force push** button on a rejected current branch (`--force-with-lease`, shown only when `git.allowForcePush` is on); tooltips include the message body.
+- Commit window: click a changelist title to make it active (IDEA `SetDefaultChangeList`); **Amend** prefills the message of the commit being replaced and restores the list's own message afterwards; an empty state with **Initialize Repository** and **Clone…** when the workspace has no repository; conflict files can Accept Yours / Accept Theirs (sides swapped during a rebase), the operation row offers **Revert Resolved** (`git checkout -m`), and the `…` menu applies a patch from a file or the clipboard.
+- Shortcuts: ⌘D / Ctrl+D diff, ⌥⌘Z / Ctrl+Alt+Z rollback, ⌘0 / Alt+0 open the Commit window, ⌥⌃M / Ctrl+Alt+M amend, ⌘F / Ctrl+F go to ref in the log (each only while the corresponding view is focused).
+- IDEA-style tooltips in every tool window and in the diff view: hovering an icon for 0.5 s shows its name and, where it has one, its shortcut as a key chip. Tooltips follow the theme, appear faster while the pointer moves on from the previous one, and are shown for greyed-out buttons as well, which now use `aria-disabled` instead of the native `disabled` attribute. Tree rows, branch names, refs and commit rows use the same tooltip.
+- IDEA "Open In": the Commit file menu, the Git Log's changed files and the shelf and stash file menus offer Reveal in Finder (Open in File Manager on Windows and Linux). A file deleted from the working tree reveals its folder.
+- Right-click a changed file in the Git Log for Show Diff, Show Diff with Local, Jump to Source, Reveal and Copy Path; the shelf and stash file menus gained Show Diff, Reveal and Copy Path.
+
+## 1.1.6
+
+- The Commit footer drops the "commit message belongs to list" row and its dropdown, together with their event bindings, state references and styles.
+- Includes the 1.1.5 progress fix: running operations no longer push the Commit file tree and the Git Log down.
+
+## 1.1.5
+
+- Fetch no longer pushes the panel content down: ordinary Git operations report progress in the native notification and the Git Stat status bar, and the Commit window and Git Log no longer insert a row for each running repository.
+- Conflict handling, continue, skip, abort and the restore button for stashed local changes remain, with their disabled rules while an operation is busy.
+
 ## 1.1.4
 
 - Working-file diffs now keep the left revision read-only and make the right current file editable, with document synchronization, undo/redo, IME input and Cmd/Ctrl+S. Double-click selects text; F4 and the toolbar retain source navigation. Existing hunk inclusion and restoration remain available.
