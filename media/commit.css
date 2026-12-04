@@ -12,7 +12,7 @@ body[data-view="commit"] { --bg: var(--vscode-sideBar-background, #191a1c); --tr
 .view-options::after { content: ''; position: absolute; right: 2px; bottom: 2px; border: 2px solid transparent; border-bottom-color: currentColor; border-right-color: currentColor; }
 .tab-body { flex: 1; min-height: 80px; display: flex; flex-direction: column; }
 .tab-body > * { flex: 1; min-height: 0; }
-.change-tree { flex: 1; min-height: 80px; overflow: auto; overscroll-behavior-x: contain; padding-bottom: 15px; font-size: 12px; line-height: 16px; }
+.change-tree { flex: 1; min-height: 80px; overflow: auto; overscroll-behavior-x: contain; padding-bottom: 15px; font-size: 12px; line-height: 16px; user-select: none; -webkit-user-select: none; }
 .change-tree > [role="treeitem"] { width: max-content; min-width: 100%; white-space: nowrap; }
 .change-tree .repo-header { min-height: 22px; padding-block: 2px; }
 .change-tree .repo-name, .change-row .file-directory { flex: 1 0 auto; }

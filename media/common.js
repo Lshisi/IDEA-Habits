@@ -109,11 +109,13 @@
   /* IDEA-style popup menu, built in the page because webviews have no native context menu.
    * Items: { label, run, danger?, hint?, icon?, disabled?, items? }; "-" is a separator; items = submenu. */
   let menus = [];
+  let menuOrigin;
   let submenuTimer;
-  function closeMenu() {
+  function closeMenu(restoreFocus = false) {
     clearTimeout(submenuTimer);
     for (const menu of menus) menu.remove();
     menus = [];
+    if (restoreFocus && menuOrigin?.isConnected) menuOrigin.focus({ preventScroll: true });
   }
   function openLevel(items, x, y, depth) {
     /* Opening a level closes everything deeper, so hovering another row of the parent replaces its submenu. */
@@ -142,6 +144,7 @@
           const rect = node.getBoundingClientRect();
           openLevel(children, rect.right - 3, rect.top - 5, depth + 1);
           opened = menus[depth + 1];
+          opened.menuParent = node;
         };
         node.addEventListener('pointerenter', open);
         node.addEventListener('click', open);
@@ -153,6 +156,24 @@
       }
       menu.append(node);
     }
+    menu.addEventListener('keydown', event => {
+      const entries = [...menu.querySelectorAll(':scope > .menu-item:not(:disabled)')];
+      const index = entries.indexOf(document.activeElement);
+      let next;
+      if (event.key === 'ArrowDown') next = entries[(index + 1) % entries.length];
+      else if (event.key === 'ArrowUp') next = entries[(index - 1 + entries.length) % entries.length];
+      else if (event.key === 'Home') next = entries[0];
+      else if (event.key === 'End') next = entries[entries.length - 1];
+      else if (event.key === 'ArrowRight' && document.activeElement?.classList.contains('has-submenu')) {
+        document.activeElement.click(); menus[depth + 1]?.querySelector('.menu-item:not(:disabled)')?.focus();
+      } else if (event.key === 'ArrowLeft' && depth > 0) {
+        const parent = menu.menuParent;
+        while (menus.length > depth) menus.pop().remove();
+        parent?.focus();
+      } else if (event.key === 'Escape') closeMenu(true);
+      else return;
+      event.preventDefault(); event.stopPropagation(); next?.focus();
+    });
     document.body.append(menu);
     const rect = menu.getBoundingClientRect();
     /* Submenus open to the right of their row, or to the left when the window ends there. */
@@ -163,11 +184,13 @@
   }
   function showMenu(items, x, y) {
     closeMenu();
+    menuOrigin = document.activeElement;
     openLevel(items, x, y, 0);
+    menus[0]?.querySelector('.menu-item:not(:disabled)')?.focus({ preventScroll: true });
   }
   document.addEventListener('pointerdown', event => { if (menus.some(menu => menu.contains(event.target))) return; closeMenu(); });
-  window.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu(); });
-  window.addEventListener('blur', closeMenu);
+  window.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu(true); });
+  window.addEventListener('blur', () => closeMenu());
   document.addEventListener('scroll', event => {
     if (!menus.length) return;
     const depth = menus.indexOf(event.target);

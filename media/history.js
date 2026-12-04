@@ -338,6 +338,14 @@
     node.addEventListener('dblclick', activate);
     node.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); selectBranch(ref, node); activate(); }
+      const nodes = [...byId('branch-tree').querySelectorAll('.branch-node, summary')].filter(node => node.offsetParent !== null);
+      const index = nodes.indexOf(node);
+      const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+      if (step && nodes[index + step]) { event.preventDefault(); nodes[index + step].focus(); }
+      if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) {
+        event.preventDefault(); const rect = node.getBoundingClientRect();
+        node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 15, clientY: rect.bottom }));
+      }
     });
     node.classList.toggle('chosen', selectedRef === ref);
   }

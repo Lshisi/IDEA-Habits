@@ -21,6 +21,10 @@
   let shelves = { repos: [], showRecycled: false };
   let stashes = { repos: [] };
   let activeChangeRow = '';
+  const highlightedRows = new Set();
+  const treeRows = new Map();
+  let rangeAnchor = '';
+  let sentRowSelection = '';
   let selectedEntry = '';
   let shelfFileId = '';
   let showDirectories = saved.showDirectories !== false;
@@ -101,7 +105,7 @@
     }
     byId('commit-footer').hidden = tab !== 'commit';
     if (tab === 'commit') {
-      if (!byId('change-tree')) body.innerHTML = '<div id="change-tree" class="change-tree" role="tree" aria-label="待提交文件"></div>';
+      if (!byId('change-tree')) body.innerHTML = '<div id="change-tree" class="change-tree" role="tree" aria-multiselectable="true" aria-label="待提交文件"></div>';
       renderChanges();
     } else {
       body.innerHTML = '<div id="entry-list" class="entry-list" role="tree"></div>';
@@ -152,11 +156,8 @@
   }
 
   function actionIds() {
-    if (state.selected.length || !activeChangeRow) return state.selected;
-    return state.repos.flatMap(repo => repo.changes.filter(file => {
-      const group = file.untracked ? 'unversioned' : 'changes';
-      return !file.conflict && (activeChangeRow === file.id || activeChangeRow === group || activeChangeRow === `${repo.id}:${group}`);
-    }).map(file => file.id));
+    if (!highlightedRows.size) return state.selected;
+    return [...new Set([...highlightedRows].flatMap(id => treeRows.get(id)?.files.map(file => file.id) || []))];
   }
 
   function setTreeExpanded(expand) {
@@ -210,24 +211,100 @@
 
   const rerenderChanges = () => { persistFolders(); renderChanges(); };
 
-  function highlightChange(row, key) {
-    activeChangeRow = key;
-    byId('change-tree').querySelector('.active-row')?.classList.remove('active-row');
-    row.classList.add('active-row');
+  function paintSelection() {
+    const tree = byId('change-tree');
+    for (const row of tree.querySelectorAll('[data-row-id]')) {
+      const active = highlightedRows.has(row.dataset.rowId);
+      row.classList.toggle('active-row', active);
+      row.setAttribute('aria-selected', String(active));
+    }
+    const ids = highlightedRows.size ? actionIds() : [];
+    const value = JSON.stringify(ids);
+    if (value !== sentRowSelection) { sentRowSelection = value; send('rowSelection', { ids }); }
     updateToolbarState();
   }
 
-  function changeGroupRow(className, key, level, expanded, files) {
+  function highlightChange(row, key, event = {}, context = false) {
+    activeChangeRow = key;
+    if (!(context && highlightedRows.has(key))) {
+      if (event.shiftKey && rangeAnchor && treeRows.has(rangeAnchor)) {
+        const order = [...treeRows.keys()];
+        const from = order.indexOf(rangeAnchor), to = order.indexOf(key);
+        if (!event.metaKey && !event.ctrlKey) highlightedRows.clear();
+        for (const id of order.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+          if (treeRows.get(id).row.classList.contains('change-row') || id === rangeAnchor || id === key) highlightedRows.add(id);
+        }
+      } else if (!context && (event.metaKey || event.ctrlKey)) {
+        if (highlightedRows.has(key)) highlightedRows.delete(key); else highlightedRows.add(key);
+        rangeAnchor = key;
+      } else {
+        highlightedRows.clear(); highlightedRows.add(key); rangeAnchor = key;
+      }
+    }
+    row.focus({ preventScroll: true });
+    paintSelection();
+  }
+
+  function contextFor(row, key, listId, root = false) {
+    highlightChange(row, key, {}, true);
+    const ids = actionIds();
+    const all = state.repos.flatMap(repo => repo.changes).filter(file => ids.includes(file.id));
+    row.dataset.vscodeContext = JSON.stringify({ webviewSection: root || !key.startsWith('[') ? 'commitGroup' : 'commitFile',
+      preventDefaultContextMenuItems: true, changeId: ids[0], changeIds: ids, listId, changelistRoot: root && listId !== 'unversioned',
+      multiSelection: ids.length !== 1, commitGroupEmpty: !ids.length, commitBusy: state.busy,
+      defaultChangelist: listId === state.defaultList,
+      untracked: all.every(file => file.untracked), conflict: all.some(file => file.conflict), deleted: all.every(file => file.status === 'D') });
+  }
+
+  function treeKey(event, row, key) {
+    if (event.target instanceof HTMLInputElement) return;
+    const order = [...treeRows.keys()];
+    const index = order.indexOf(key);
+    let next;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault(); highlightedRows.clear(); order.forEach(id => highlightedRows.add(id)); paintSelection(); return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
+      event.preventDefault(); const ids = new Set(actionIds());
+      send('copyText', { text: state.repos.flatMap(repo => repo.changes.filter(file => ids.has(file.id)).map(file => file.path)).join('\n') }); return;
+    }
+    if (event.key === 'ArrowDown') next = order[Math.min(order.length - 1, index + 1)];
+    else if (event.key === 'ArrowUp') next = order[Math.max(0, index - 1)];
+    else if (event.key === 'Home') next = order[0];
+    else if (event.key === 'End') next = order[order.length - 1];
+    if (next) {
+      event.preventDefault(); const target = treeRows.get(next).row;
+      highlightChange(target, next, event); target.scrollIntoView({ block: 'nearest' }); return;
+    }
+    if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) {
+      event.preventDefault(); const rect = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 20, clientY: rect.bottom }));
+    } else if (event.key === ' ' && !state.busy) {
+      event.preventDefault();
+      if (!highlightedRows.has(key)) highlightChange(row, key);
+      const ids = actionIds().filter(id => !state.repos.some(repo => repo.changes.some(file => file.id === id && file.conflict)));
+      send('select', { ids, checked: ids.some(id => !state.selected.includes(id)) });
+    } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      if (!highlightedRows.has(key)) highlightChange(row, key);
+      send('fileAction', { action: 'commit', ids: actionIds() });
+    } else if (event.key === 'Escape') {
+      highlightedRows.clear(); rangeAnchor = ''; paintSelection();
+    }
+  }
+
+  function changeGroupRow(className, key, level, expanded, files, listId) {
     const row = element('div', className + (activeChangeRow === key ? ' active-row' : ''));
     row.setAttribute('role', 'treeitem');
     row.setAttribute('aria-level', String(level));
     row.setAttribute('aria-expanded', String(expanded));
     row.tabIndex = 0;
-    row.addEventListener('click', () => highlightChange(row, key));
+    row.dataset.rowId = key;
+    treeRows.set(key, { row, files });
+    row.addEventListener('click', event => highlightChange(row, key, event));
+    row.addEventListener('keydown', event => treeKey(event, row, key));
     row.addEventListener('contextmenu', () => {
-      highlightChange(row, key);
-      row.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commitGroup', preventDefaultContextMenuItems: true,
-        changeIds: files.map(file => file.id), commitGroupEmpty: !files.length });
+      contextFor(row, key, listId, level === 1);
     });
     return row;
   }
@@ -236,8 +313,10 @@
     const container = byId('change-tree');
     if (!container) return;
     const { scrollLeft, scrollTop } = container;
+    const focusId = document.activeElement?.closest('[data-row-id]')?.dataset.rowId;
     container.dataset.vscodeContext = JSON.stringify({ commitBusy: state.busy });
     container.replaceChildren();
+    treeRows.clear();
     const selected = new Set(state.selected);
     const partial = new Set(state.partial);
     const repos = state.repos.map((repo, index) => ({ ...repo, index }));
@@ -286,6 +365,8 @@
           row.setAttribute('role', 'treeitem');
           row.setAttribute('aria-level', '3');
           row.tabIndex = 0;
+          row.dataset.rowId = file.id;
+          treeRows.set(file.id, { row, files: [file] });
           row.title = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
           row.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commitFile', changeId: file.id, untracked: file.untracked, conflict: file.conflict, deleted: file.status === 'D' });
           const name = element('span', 'file-name ' + statusClass(file.status), pieces.name);
@@ -294,14 +375,16 @@
           if (showDirectories) row.append(element('span', 'file-directory', pieces.directory));
           row.append(element('span', 'status-letter ' + statusClass(file.status), file.status));
           const openFile = () => {
-            highlightChange(row, file.id);
             send('openDiff', { id: file.id });
           };
-          row.addEventListener('click', openFile);
-          row.addEventListener('contextmenu', () => highlightChange(row, file.id));
+          row.addEventListener('click', event => {
+            highlightChange(row, file.id, event);
+            if (!event.shiftKey && !event.metaKey && !event.ctrlKey) openFile();
+          });
+          row.addEventListener('contextmenu', () => contextFor(row, file.id, group.key));
           row.addEventListener('keydown', event => {
-            if (event.key === 'Enter') openFile();
-            if (event.key === ' ') { event.preventDefault(); if (!state.busy && !file.conflict) send('select', { ids: [file.id], checked: !selected.has(file.id) }); }
+            if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) { event.preventDefault(); openFile(); }
+            else treeKey(event, row, file.id);
           });
           container.append(row);
         }
@@ -315,6 +398,10 @@
       container.append(empty);
     }
     container.scrollTo(scrollLeft, scrollTop);
+    for (const id of highlightedRows) if (!treeRows.has(id)) highlightedRows.delete(id);
+    if (!treeRows.has(rangeAnchor)) rangeAnchor = '';
+    paintSelection();
+    if (focusId) treeRows.get(focusId)?.row.focus({ preventScroll: true });
     updateCommitControls();
   }
 

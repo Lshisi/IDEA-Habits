@@ -5,6 +5,7 @@ import { Comparison, emptyUri, workingDiff } from './diff';
 import { GitActions } from './actions';
 import { Branch, Change, Commit, GitApi, NativeRepository } from './types';
 import { GitOperations } from './gitOperations';
+import { patchFiles, repoPatch } from './shelfPatch';
 
 export const FILE_ACTIONS = [
   'commit', 'annotate', 'diff', 'diffNewTab', 'open', 'compareRevision', 'compareBranch', 'history', 'currentRevision',
@@ -17,7 +18,7 @@ export type ChangeGroup = { repo: NativeRepository; files: Change[] };
 
 /* What the file menu needs from the Commit tool window: the draft message, refreshes and the shared diff slot. */
 export interface FileMenuHooks {
-  commit(repo: NativeRepository, file: Change, message: string): Promise<void>;
+  commit(groups: ChangeGroup[], message: string): Promise<void>;
   draft(): string;
   refresh(): Promise<void>;
   /* Refreshes the repositories, reloads the log and reports the outcome, like the branch menu does. */
@@ -48,6 +49,97 @@ export class FileMenu {
   constructor(private readonly api: GitApi, private readonly git: GitClient, private readonly actions: GitActions,
     private readonly operations: GitOperations, private readonly hooks: FileMenuHooks) {}
 
+  async runMany(action: FileAction, groups: ChangeGroup[]): Promise<void> {
+    const all = groups.flatMap(group => group.files);
+    const repos = groups.map(group => group.repo);
+    if (!all.length) throw new Error('请选择要操作的文件。');
+    if (action === 'push') {
+      const refs = repos.map(repo => ({ repo, branch: currentBranch(repo) }));
+      if (refs.some(ref => !ref.branch)) throw new Error('分离 HEAD 没有可推送的分支。');
+      await this.actions.branch('push', refs as {repo: NativeRepository; branch: Branch}[]); return;
+    }
+    if (action === 'fetch') { await this.hooks.finish(repos, await this.operations.fetch(repos)); return; }
+    if (action === 'pull') { await this.hooks.finish(repos, await this.operations.chooseUpdate(repos)); return; }
+    if (action === 'newBranch') { await this.hooks.finish(repos, await this.actions.createBranch(repos)); return; }
+    if (action === 'refresh') { await this.hooks.refresh(); return; }
+    if (action === 'unstash') { await this.hooks.showStashTab(); return; }
+    if (action === 'resolve') {
+      for (const group of groups) for (const file of group.files.filter(file => file.conflict)) await this.operations.resolve(group.repo, file.path);
+      return;
+    }
+    if (action === 'markResolved') {
+      for (const group of groups) await this.hooks.finish([group.repo], await this.operations.markResolved(group.repo, group.files.map(file => file.path)));
+      return;
+    }
+    if (['commit', 'rollback', 'shelve', 'stash', 'createPatch', 'copyPatch'].includes(action) && all.some(file => file.conflict)) {
+      throw new Error('所选文件包含未解决的冲突，请先解决。');
+    }
+    if (action === 'commit') {
+      const message = await vscode.window.showInputBox({ title: `提交选中的 ${all.length} 个文件 · ${groups.length} 个仓库`,
+        prompt: all.map(file => file.path).join('、'), value: this.hooks.draft(), ignoreFocusOut: true,
+        validateInput: value => value.trim() ? undefined : '请输入提交说明。' });
+      if (message !== undefined) await this.hooks.commit(groups, message.trim());
+      return;
+    }
+    if (action === 'rollback') { await this.hooks.rollback(groups); return; }
+    if (action === 'shelve') { await this.hooks.shelve(groups); return; }
+    if (action === 'stash') {
+      const message = await vscode.window.showInputBox({ title: `贮藏选中的 ${all.length} 个文件`, value: firstLine(this.hooks.draft()) || '选中的本地修改', ignoreFocusOut: true });
+      if (message === undefined) return;
+      const note = await this.operations.each('贮藏选中的文件', repos, async repo => {
+        const files = groups.find(group => group.repo === repo)!.files;
+        await this.operations.ready(repo); await this.git.saveChanges(repo, files);
+        await this.git.stashPush(repo, message.trim(), files.some(file => file.untracked), files.map(file => file.path));
+        return `已贮藏 ${files.length} 个文件`;
+      });
+      await this.hooks.finish(repos, note); return;
+    }
+    if (action === 'createPatch' || action === 'copyPatch') {
+      const parts: Buffer[] = [];
+      let base = repos[0].rootUri.fsPath;
+      const sharedRoot = repos.every(repo => path.parse(repo.rootUri.fsPath).root === path.parse(base).root);
+      if (sharedRoot) for (const repo of repos) {
+        while (path.relative(base, repo.rootUri.fsPath).split(path.sep)[0] === '..') base = path.dirname(base);
+      }
+      for (const group of groups) {
+        await this.git.saveChanges(group.repo, group.files);
+        const patch = Buffer.from(await this.git.patch(group.repo, group.files));
+        if (groups.length === 1) parts.push(patch);
+        else {
+          const root = path.parse(group.repo.rootUri.fsPath).root;
+          const prefix = sharedRoot ? path.relative(base, group.repo.rootUri.fsPath).split(path.sep).join('/') :
+            path.posix.join(root.replace(/:/g, '').split(path.sep).filter(Boolean).join('/'), path.relative(root, group.repo.rootUri.fsPath).split(path.sep).join('/'));
+          for (const file of patchFiles(patch)) parts.push(repoPatch(file, path.posix.join(prefix, file.oldPath ?? file.path), path.posix.join(prefix, file.path)));
+        }
+      }
+      const patch = Buffer.concat(parts);
+      if (!patch.length) { await info('所选文件没有可导出的改动。'); return; }
+      if (action === 'copyPatch') await vscode.env.clipboard.writeText(patch.toString('utf8'));
+      else {
+        const target = await vscode.window.showSaveDialog({ title: '从选中的更改创建补丁', defaultUri: vscode.Uri.joinPath(repos[0].rootUri, 'changes.patch'), filters: { Patch: ['patch', 'diff'] } });
+        if (target) await vscode.workspace.fs.writeFile(target, patch);
+      }
+      return;
+    }
+    if (action === 'delete') {
+      const choice = await vscode.window.showWarningMessage(`删除选中的 ${all.length} 个文件？`, { modal: true,
+        detail: `${all.map(file => file.path).join('\n')}\n未跟踪文件删除后无法通过 Git 恢复。` }, '删除');
+      if (!choice) return;
+      await this.operations.each('删除文件', repos, async repo => {
+        const files = groups.find(group => group.repo === repo)!.files;
+        for (const file of files) if (await exists(this.git.fileUri(repo, file.path))) await vscode.workspace.fs.delete(this.git.fileUri(repo, file.path), { useTrash: false });
+        return `已删除 ${files.length} 个文件`;
+      });
+      return;
+    }
+    if (action === 'open' || action === 'diff' || action === 'diffNewTab') {
+      for (const group of groups) for (const file of group.files) await this.run(action === 'diff' && all.length > 1 ? 'diffNewTab' : action, group.repo, file.path, file);
+      return;
+    }
+    if (all.length !== 1) throw new Error('此操作请只选择一个文件。');
+    await this.run(action, groups[0].repo, all[0].path, all[0]);
+  }
+
   async run(action: FileAction, repo: NativeRepository, file: string, change?: Change): Promise<void> {
     switch (action) {
       case 'open': await this.open(repo, file); return;
@@ -73,19 +165,10 @@ export class FileMenu {
     /* Everything else acts on the file's local change. */
     const current = change ?? await this.git.changeAt(repo, file);
     const label = path.basename(file);
-    switch (action) {
-      case 'diff': case 'diffNewTab': await this.diff(repo, current, action, label); return;
-      case 'commit': await this.commit(repo, current, label); return;
-      case 'rollback': await this.rollback(repo, current, label); return;
-      case 'delete': await this.delete(repo, file, current); return;
-      case 'createPatch': case 'copyPatch': await this.patch(repo, current, action, label); return;
-      case 'shelve':
-        if (!current) await info(`${label} 没有本地改动。`);
-        else if (current.conflict) await info(`${label} 有未解决的冲突，请先解决再搁置。`);
-        else await this.hooks.shelve([{ repo, files: [current] }]);
-        return;
-      case 'stash': await this.stash(repo, current); return;
-    }
+    if (action === 'diff' || action === 'diffNewTab') { await this.diff(repo, current, action, label); return; }
+    if (action === 'delete' && !current) { await this.delete(repo, file); return; }
+    if (!current) { await info(`${label} 没有本地改动。`); return; }
+    await this.runMany(action, [{ repo, files: [current] }]);
   }
 
   /* IDEA "Jump to Source". A file deleted from disk can only be shown from HEAD. */
@@ -142,75 +225,19 @@ export class FileMenu {
       source: uri, title: `${label} · ${short} ↔ 当前文件` });
   }
 
-  /* IDEA "Commit File": the commit dialog for this file alone. */
-  private async commit(repo: NativeRepository, change: Change | undefined, label: string): Promise<void> {
-    if (!change) { await info(`${label} 没有本地改动。`); return; }
-    if (change.conflict) { await info(`${label} 有未解决的冲突，请先解决。`); return; }
-    const message = await vscode.window.showInputBox({
-      title: `提交文件 · ${name(repo)}`, prompt: change.oldPath ? `${change.oldPath} → ${change.path}` : change.path,
-      value: firstLine(this.hooks.draft()), placeHolder: '提交说明', ignoreFocusOut: true
-    });
-    if (message === undefined) return;
-    if (!message.trim()) { await vscode.window.showWarningMessage('请填写提交说明。'); return; }
-    await this.hooks.commit(repo, change, message.trim());
-    await this.hooks.finish([repo], `已提交 ${label}`);
-  }
-
-  /* IDEA "Rollback" (Ctrl+Alt+Z). */
-  private async rollback(repo: NativeRepository, change: Change | undefined, label: string): Promise<void> {
-    if (!change) { await info(`${label} 没有本地改动。`); return; }
-    if (change.conflict) { await info(`${label} 有未解决的冲突，请在编辑器中解决。`); return; }
-    await this.hooks.rollback([{ repo, files: [change] }]);
-  }
-
-  /* IDEA "Delete": the file leaves the working tree; a tracked one then shows as deleted until the next commit. */
-  private async delete(repo: NativeRepository, file: string, change: Change | undefined): Promise<void> {
+  /* Deleting a clean file is available from the Explorer as well. */
+  private async delete(repo: NativeRepository, file: string): Promise<void> {
     const uri = this.git.fileUri(repo, file);
     const label = path.basename(file);
     if (!await exists(uri)) { await info(`${label} 已经不存在。`); return; }
     const confirmed = await vscode.window.showWarningMessage(`删除 ${label}？`, {
-      modal: true,
-      detail: change?.untracked ? '这是一个未版本控制的文件，删除后无法通过 Git 恢复。' :
-        `${name(repo)}\n已跟踪的文件会显示为已删除，提交后生效。`
+      modal: true, detail: `${name(repo)}\n已跟踪的文件会显示为已删除，提交后生效。`
     }, '删除');
     if (confirmed !== '删除') return;
-    await vscode.workspace.fs.delete(uri, { useTrash: false });
-    await this.hooks.refresh();
-  }
-
-  /* IDEA "Create Patch from Local Changes" and "Copy as Patch to Clipboard". */
-  private async patch(repo: NativeRepository, change: Change | undefined, action: 'createPatch' | 'copyPatch', label: string): Promise<void> {
-    if (!change) { await info(`${label} 没有本地改动。`); return; }
-    const text = await this.git.patch(repo, [change]);
-    if (!text.trim()) { await info(`${label} 没有可导出的改动。`); return; }
-    if (action === 'copyPatch') {
-      await vscode.env.clipboard.writeText(text);
-      await info(`${label} 的补丁已复制到剪贴板`);
-      return;
-    }
-    const folder = vscode.workspace.getWorkspaceFolder(repo.rootUri);
-    const target = await vscode.window.showSaveDialog({
-      title: `从本地更改创建补丁 · ${label}`, saveLabel: '保存',
-      defaultUri: vscode.Uri.joinPath(folder?.uri ?? repo.rootUri, `${label}.patch`),
-      filters: { Patch: ['patch', 'diff'], '所有文件': ['*'] }
+    await this.operations.each('删除文件', [repo], async () => {
+      await vscode.workspace.fs.delete(uri, { useTrash: false }); return `已删除 ${label}`;
     });
-    if (!target) return;
-    await vscode.workspace.fs.writeFile(target, Buffer.from(text, 'utf8'));
-    await info(`补丁已保存：${path.basename(target.fsPath)}`);
-  }
-
-  /* IDEA "Stash Changes" (隐藏更改) of one file: the stash keeps this path only. */
-  private async stash(repo: NativeRepository, change: Change | undefined): Promise<void> {
-    if (!change) { await info('这个文件没有本地改动。'); return; }
-    const message = await vscode.window.showInputBox({
-      title: `隐藏更改 · ${name(repo)}`, prompt: `贮藏整个文件 ${change.path}`, value: `WIP on ${repo.state.HEAD?.name ?? 'HEAD'}`,
-      placeHolder: '贮藏说明', ignoreFocusOut: true
-    });
-    if (message === undefined) return;
-    await this.git.saveChanges(repo, [change]);
-    await this.git.stashPush(repo, message.trim(), change.untracked, [change.path]);
     await this.hooks.refresh();
-    await info(`已贮藏 ${path.basename(change.path)} 的更改`);
   }
 
   /* IDEA "Push": the current branch of the file's repository, through the branch menu's confirmations. */

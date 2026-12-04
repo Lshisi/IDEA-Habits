@@ -113,7 +113,7 @@
       },
       {
         "command": "ideaHabits.rollback",
-        "title": "回滚勾选的改动",
+        "title": "回滚选中的改动",
         "category": "IDEA Habits"
       },
       {
@@ -295,8 +295,9 @@
       },
       {
         "command": "ideaHabits.gitFile.commit",
-        "title": "提交文件…",
-        "category": "Git"
+        "title": "提交所选文件…",
+        "category": "Git",
+        "enablement": "!commitBusy && !conflict && !commitGroupEmpty"
       },
       {
         "command": "ideaHabits.gitFile.add",
@@ -528,32 +529,32 @@
         { "command": "ideaHabits.commitView.log", "when": "webviewId == ideaHabits.changes && webviewSection == commitMore", "group": "4_tools@3" },
         {
           "command": "ideaHabits.gitFile.commit",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !conflict",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && !conflict",
           "group": "1_commit"
         },
         {
           "command": "ideaHabits.gitFile.rollback",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !conflict",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && !conflict",
           "group": "2_change@1"
         },
         {
           "command": "ideaHabits.gitFile.diff",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup)",
           "group": "2_change@2"
         },
         {
           "command": "ideaHabits.gitFile.diffNewTab",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup)",
           "group": "2_change@3"
         },
         {
           "command": "ideaHabits.gitFile.open",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup)",
           "group": "2_change@4"
         },
         {
           "command": "ideaHabits.gitFile.delete",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !deleted",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && !deleted",
           "group": "3_file@1"
         },
         {
@@ -568,22 +569,22 @@
         },
         {
           "command": "ideaHabits.gitFile.createPatch",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup)",
           "group": "4_patch@1"
         },
         {
           "command": "ideaHabits.gitFile.copyPatch",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup)",
           "group": "4_patch@2"
         },
         {
           "command": "ideaHabits.gitFile.shelve",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !conflict",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && !conflict",
           "group": "4_patch@3"
         },
         {
           "command": "ideaHabits.gitFile.refresh",
-          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup)",
           "group": "5_refresh"
         },
         {
@@ -595,6 +596,11 @@
           "submenu": "ideaHabits.gitGroupMenu",
           "when": "webviewId == ideaHabits.changes && webviewSection == commitGroup",
           "group": "6_git"
+        },
+        {
+          "command": "ideaHabits.gitFile.stash",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && !conflict",
+          "group": "4_patch@4"
         },
         {
           "command": "ideaHabits.gitFile.resolve",
@@ -640,7 +646,7 @@
       "ideaHabits.gitFileMenu": [
         {
           "command": "ideaHabits.gitFile.commit",
-          "when": "webviewSection != commitFile",
+          "when": "webviewSection != commitFile && webviewSection != commitGroup",
           "group": "1_commit@1"
         },
         {
@@ -653,7 +659,7 @@
         },
         {
           "command": "ideaHabits.gitFile.annotate",
-          "when": "webviewSection != commitFile || !untracked",
+          "when": "(webviewSection != commitFile || !untracked) && !multiSelection",
           "group": "3_file@1"
         },
         {
@@ -663,22 +669,22 @@
         },
         {
           "command": "ideaHabits.gitFile.compareRevision",
-          "when": "webviewSection != commitFile || !untracked",
+          "when": "(webviewSection != commitFile || !untracked) && !multiSelection",
           "group": "3_file@3"
         },
         {
           "command": "ideaHabits.gitFile.compareBranch",
-          "when": "webviewSection != commitFile || !untracked",
+          "when": "(webviewSection != commitFile || !untracked) && !multiSelection",
           "group": "3_file@4"
         },
         {
           "command": "ideaHabits.gitFile.history",
-          "when": "webviewSection != commitFile || !untracked",
+          "when": "(webviewSection != commitFile || !untracked) && !multiSelection",
           "group": "3_file@5"
         },
         {
           "command": "ideaHabits.gitFile.currentRevision",
-          "when": "webviewSection != commitFile || !untracked",
+          "when": "(webviewSection != commitFile || !untracked) && !multiSelection",
           "group": "3_file@6"
         },
         {
@@ -700,15 +706,18 @@
         },
         {
           "command": "ideaHabits.gitFile.merge",
-          "group": "5_branch@1"
+          "group": "5_branch@1",
+          "when": "!multiSelection"
         },
         {
           "command": "ideaHabits.gitFile.rebase",
-          "group": "5_branch@2"
+          "group": "5_branch@2",
+          "when": "!multiSelection"
         },
         {
           "command": "ideaHabits.gitFile.branches",
-          "group": "6_ref@1"
+          "group": "6_ref@1",
+          "when": "!multiSelection"
         },
         {
           "command": "ideaHabits.gitFile.newBranch",
@@ -716,11 +725,13 @@
         },
         {
           "command": "ideaHabits.gitFile.newTag",
-          "group": "6_ref@3"
+          "group": "6_ref@3",
+          "when": "!multiSelection"
         },
         {
           "command": "ideaHabits.gitFile.resetHead",
-          "group": "6_ref@4"
+          "group": "6_ref@4",
+          "when": "!multiSelection"
         },
         {
           "command": "ideaHabits.gitFile.stash",
@@ -732,7 +743,8 @@
         },
         {
           "command": "ideaHabits.gitFile.remotes",
-          "group": "8_repo@1"
+          "group": "8_repo@1",
+          "when": "!multiSelection"
         },
         {
           "command": "ideaHabits.gitFile.clone",

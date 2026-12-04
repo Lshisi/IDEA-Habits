@@ -95,6 +95,7 @@ class Controller implements vscode.Disposable {
   private readonly states = new Map<string, RepoState>();
   private readonly subscriptions = new Map<string, vscode.Disposable>();
   private readonly selected = new Set<string>();
+  private readonly rowSelection = new Set<string>();
   private readonly partials = new Map<string, PartialFile>();
   private readonly branchLists = new Map<string, Promise<Branch[]>>();
   private readonly logPages = new Map<string, Map<string, Commit[]>>();
@@ -153,15 +154,7 @@ class Controller implements vscode.Disposable {
       refresh: () => this.refreshAll(),
       finish: (repos, notice) => this.finishGitAction(repos, notice),
       openDiff: (comparison, newTab) => this.diff.open(comparison, newTab),
-      commit: async (repo, file, message) => {
-        if (this.busy) throw new Error('已有提交正在进行。');
-        this.busy = true; this.sendChanges();
-        try {
-          const files = await this.filesToCommit({ repo, files: [file] });
-          await commitSelection(this.git, repo, files, this.partials, message, false);
-          this.selected.delete(file.id); this.partials.delete(file.id);
-        } finally { this.busy = false; this.sendChanges(); }
-      },
+      commit: (groups, message) => this.doCommit(false, false, new Set(groups.flatMap(group => group.files.map(file => file.id))), message),
       rollback: groups => this.rollback(groups),
       shelve: groups => this.shelve(groups),
       showStashTab: () => this.showStashTab(),
@@ -190,7 +183,7 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.refresh', async () => { await this.refreshAll(); await this.loadHistory(true); }),
       vscode.commands.registerCommand('ideaHabits.layout', () => this.layout.apply()),
       vscode.commands.registerCommand('ideaHabits.restoreLayout', () => this.layout.restore()),
-      vscode.commands.registerCommand('ideaHabits.rollback', () => this.guard(() => this.rollback())),
+      vscode.commands.registerCommand('ideaHabits.rollback', () => this.guard(() => this.rollback(this.rowSelection.size ? this.fileGroups([...this.rowSelection]) : this.selectedChanges()))),
       vscode.commands.registerCommand('ideaHabits.updateProject', () => this.guard(() => this.updateProject())),
       vscode.commands.registerCommand('ideaHabits.showOutput', () => this.output.show()),
       vscode.commands.registerCommand('ideaHabits.gitFile.clone', () => this.busy ? undefined : vscode.commands.executeCommand('git.clone')),
@@ -201,11 +194,21 @@ class Controller implements vscode.Disposable {
       ...(['add', 'ignore'] as const).map(action => vscode.commands.registerCommand(`ideaHabits.gitFile.${action}`,
         (target?: GitPathTarget) => this.guard(() => this.applyGitPathAction(action, target)))),
       ...FILE_ACTIONS.map(action => vscode.commands.registerCommand(`ideaHabits.gitFile.${action}`,
-        (target?: vscode.Uri | {webview?: string; changeId?: string}) => this.guard(async () => {
+        (target?: GitPathTarget, selectedUris?: vscode.Uri[]) => this.guard(async () => {
+          if (this.busy) throw new Error('已有 Git 操作正在进行，请等待完成。');
           if (target && !(target instanceof vscode.Uri)) {
             if (target.webview !== 'ideaHabits.changes') return;
-            const { repo, change } = this.findChange(target.changeId);
-            await this.fileMenu.run(action, repo, change.path, change);
+            const ids = 'changeIds' in target ? target.changeIds : [target.changeId];
+            await this.fileMenu.runMany(action, this.fileGroups(ids));
+          } else if (selectedUris && selectedUris.length > 1) {
+            const ids: string[] = [];
+            for (const uri of selectedUris) {
+              const { repo, file } = this.explorerFile(uri);
+              const change = await this.git.changeAt(repo, file);
+              if (change) ids.push(change.id);
+            }
+            if (ids.length !== selectedUris.length) throw new Error('批量文件操作请选择有本地改动的文件。');
+            await this.fileMenu.runMany(action, this.fileGroups(ids));
           } else await this.explorerFileAction(action, target);
         })))
     );
@@ -236,6 +239,15 @@ class Controller implements vscode.Disposable {
     return picked?.map(item => item.repo) ?? [];
   }
 
+  private fileGroups(ids: string[]): ChangeGroup[] {
+    const groups = new Map<NativeRepository, Change[]>();
+    for (const id of new Set(ids)) {
+      const { repo, change } = this.findChange(id);
+      const files = groups.get(repo) ?? []; files.push(change); groups.set(repo, files);
+    }
+    return [...groups].map(([repo, files]) => ({ repo, files }));
+  }
+
   /* The context-menu commands receive the file URI (Explorer) or fall back to the active editor. */
   private explorerFile(uri?: vscode.Uri): { repo: NativeRepository; file: string } {
     const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
@@ -258,7 +270,9 @@ class Controller implements vscode.Disposable {
     if (target && !(target instanceof vscode.Uri)) {
       if (target.webview !== 'ideaHabits.changes') return;
       const ids = 'changeIds' in target ? target.changeIds : [target.changeId];
-      groups = this.selectedChanges(new Set(ids));
+      const selection = this.fileGroups(ids);
+      if (selection.some(group => group.files.some(file => file.conflict))) throw new Error('请先解决所选文件的冲突。');
+      groups = selection;
       if (!groups.length) throw new Error('所选文件已变化，请重新选择。');
     } else {
       const { repo, file } = this.explorerFile(target);
@@ -432,6 +446,7 @@ class Controller implements vscode.Disposable {
   private pruneSelection(): void {
     const valid = new Set(this.viewStates().flatMap(repo => repo.changes.map(change => change.id)));
     if (!this.busy) for (const id of this.selected) if (!valid.has(id)) { this.selected.delete(id); this.partials.delete(id); }
+    for (const id of this.rowSelection) if (!valid.has(id)) this.rowSelection.delete(id);
   }
 
   private sendChanges(): void {
@@ -739,11 +754,11 @@ class Controller implements vscode.Disposable {
     return files;
   }
 
-  private async doCommit(push: boolean, amend: boolean): Promise<void> {
+  private async doCommit(push: boolean, amend: boolean, selection: ReadonlySet<string> = this.selected, commitMessage = this.draft): Promise<void> {
     if (this.busy) return;
-    const message = this.draft.trim();
+    const message = commitMessage.trim();
     if (!message) throw new Error('请填写提交说明。');
-    if (!this.selected.size) throw new Error('请勾选要提交的文件。');
+    if (!selection.size) throw new Error('请选择要提交的文件。');
     this.busy = true;
     this.notice = '';
     this.sendChanges();
@@ -751,9 +766,10 @@ class Controller implements vscode.Disposable {
     try {
       const groups = this.viewStates().map(state => ({
         repo: this.repos.get(state.id)!,
-        files: state.changes.filter(file => this.selected.has(file.id))
+        files: state.changes.filter(file => selection.has(file.id))
       })).filter(group => group.files.length);
       if (!groups.length) throw new Error('所选文件已经没有改动。');
+      if (groups.reduce((total, group) => total + group.files.length, 0) !== selection.size) throw new Error('部分所选文件的状态已变化，请重新选择。');
       if (groups.some(group => group.files.some(file => file.conflict))) throw new Error('所选文件存在合并冲突，请先解决。');
       if (amend) {
         if (groups.length !== 1) throw new Error('修改上一次提交时，请只选择一个仓库。');
@@ -772,7 +788,7 @@ class Controller implements vscode.Disposable {
         for (const file of group.files) { this.selected.delete(file.id); this.partials.delete(file.id); }
       }
       this.recent = [message, ...this.recent.filter(item => item !== message)].slice(0, 20);
-      this.draft = '';
+      if (selection === this.selected) this.draft = '';
       await Promise.all([
         this.context.workspaceState.update('recentMessages', this.recent),
         this.context.workspaceState.update('draft', '')
@@ -833,6 +849,7 @@ class Controller implements vscode.Disposable {
   /* IDEA Commit toolbar "Rollback". */
   private async rollback(groups = this.selectedChanges()): Promise<void> {
     if (this.busy) return;
+    if (groups.some(group => group.files.some(file => file.conflict))) throw new Error('请先解决所选文件的冲突。');
     if (!groups.length) {
       const files = this.selectedChanges('all').flatMap(group => group.files.map(file => ({
         label: file.path, description: repoName(group.repo), id: file.id
@@ -1112,6 +1129,10 @@ class Controller implements vscode.Disposable {
       case 'rendered': log(`webview rendered: ${kind} ${JSON.stringify(data)}`); break;
       case 'webviewError': log(`webview error: ${kind} ${String(data.message)}`); break;
       case 'refresh': if (kind === 'commit') await this.refreshAll(); else await this.loadHistory(true); break;
+      case 'fileAction': {
+        if (this.busy || kind !== 'commit' || !FILE_ACTIONS.includes(data.action as FileAction) || !Array.isArray(data.ids) || !data.ids.every((id): id is string => typeof id === 'string')) return;
+        await this.fileMenu.runMany(data.action as FileAction, this.fileGroups(data.ids)); break;
+      }
       case 'operationAction': {
         if (this.busy || typeof data.repoId !== 'string') return;
         const repo = this.repos.get(data.repoId);
@@ -1148,6 +1169,13 @@ class Controller implements vscode.Disposable {
       }
       case 'select': {
         if (Array.isArray(data.ids) && typeof data.checked === 'boolean') this.selectFiles(data.ids, data.checked);
+        break;
+      }
+      case 'rowSelection': {
+        if (kind !== 'commit' || !Array.isArray(data.ids) || !data.ids.every((id): id is string => typeof id === 'string')) return;
+        const valid = new Set(this.viewStates().flatMap(repo => repo.changes.map(file => file.id)));
+        this.rowSelection.clear();
+        for (const id of data.ids) if (valid.has(id)) this.rowSelection.add(id);
         break;
       }
       case 'draft': {
