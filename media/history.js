@@ -87,6 +87,8 @@
         <label class="flat-select" id="repository-select" title="只看某个仓库"><select id="repository-filter" aria-label="选择仓库"></select></label>
         <span class="toolbar-spacer"></span>
         <span id="log-count" class="muted"></span>
+        <button id="log-fetch" class="tool-button" title="获取远端更新（Fetch）" aria-label="获取远端更新"><span class="codicon codicon-cloud-download"></span></button>
+        <button id="log-push" class="tool-button" title="推送…" aria-label="推送"><span class="codicon codicon-cloud-upload"></span></button>
         <button id="log-refresh" class="tool-button" title="刷新日志" aria-label="刷新日志"><span class="idea-icon ij-refresh"></span></button>
       </header>
           <div class="log-table-scroll" id="log-scroll">
@@ -114,6 +116,8 @@
     byId('author-filter').addEventListener('change', event => { author = event.target.value; requestFilter(); });
     byId('date-filter').addEventListener('change', event => { dateRange = event.target.value; requestFilter(); });
     byId('log-search').addEventListener('input', () => { clearTimeout(filterTimer); filterTimer = setTimeout(requestFilter, 220); });
+    byId('log-fetch').addEventListener('click', () => send('projectGitAction', { action: 'fetch' }));
+    byId('log-push').addEventListener('click', () => send('projectGitAction', { action: 'push' }));
     byId('log-refresh').addEventListener('click', () => send('refresh'));
     byId('log-more').addEventListener('click', loadMore);
     byId('branch-chip').addEventListener('click', event => {
@@ -143,6 +147,7 @@
 
   function operationState() {
     renderOperations(byId('log-operations'), history.operations, history.operationBusy);
+    byId('log-fetch').disabled = byId('log-push').disabled = history.operationBusy;
     for (const node of app.querySelectorAll('.needs-selection')) node.disabled = history.operationBusy || !selectedRef;
     for (const node of app.querySelectorAll('.git-action')) node.disabled = history.operationBusy;
   }

@@ -161,3 +161,20 @@ export interface ChangeListState {
   nextId: number;
   assignments: Record<string, string>;
 }
+export interface PushRequest {
+  repo: NativeRepository;
+  branch: Branch;
+}
+export interface PushPlan {
+  repoId: string;
+  repoName: string;
+  branch: Branch;
+  target: BranchPushTarget;
+  remotes: string[];
+  commits: Commit[];
+  hasMore: boolean;
+  selected: boolean;
+  error?: string;
+  done?: boolean;
+  rejected?: boolean;
+}

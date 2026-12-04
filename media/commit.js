@@ -128,6 +128,9 @@
       tools.append(tool('refresh', '刷新（Refresh）', () => send('refresh')),
         tool('rollback', '回滚…（Rollback）', () => send('rollback', { ids: actionIds() }), 'rollback-tool'),
         tool('shelve', '静默搁置（Shelve Silently）', () => send('shelveSilently', { ids: actionIds() }), 'needs-changes'),
+        tool('codicon:cloud-download', '获取远端更新（Fetch）', () => send('projectGitAction', { action: 'fetch' }), 'git-action'),
+        tool('codicon:sync', '更新项目…', () => send('projectGitAction', { action: 'update' }), 'git-action'),
+        tool('codicon:cloud-upload', '推送…', () => send('projectGitAction', { action: 'push' }), 'git-action'),
         tool('codicon:new-folder', '新建变更列表…', () => send('changeListAction', { action: 'new' }), 'git-action'));
     } else if (tab === 'shelf') {
       tools.append(tool('unshelve', '取消搁置…（Unshelve）', () => entryTool('shelf', 'unshelve'), 'needs-entry'));

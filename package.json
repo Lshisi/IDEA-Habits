@@ -448,6 +448,12 @@
         "enablement": "!commitBusy && (commitNoRepository || !operationInProgress)"
       },
       {
+        "command": "ideaHabits.push",
+        "title": "推送…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
         "command": "ideaHabits.showOutput",
         "title": "显示 Git 操作输出",
         "category": "IDEA Habits"
@@ -1064,6 +1070,12 @@
         "key": "ctrl+t",
         "mac": "cmd+t",
         "command": "ideaHabits.updateProject",
+        "when": "!terminalFocus"
+      },
+      {
+        "key": "ctrl+shift+k",
+        "mac": "cmd+shift+k",
+        "command": "ideaHabits.push",
         "when": "!terminalFocus"
       }
     ],

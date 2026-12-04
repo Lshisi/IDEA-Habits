@@ -3,7 +3,7 @@ import { errorText } from './git';
 
 /* Shared shell for every webview view: codicons, style.css and ui.js. The page picks its renderer
  * from <body data-view>; it talks back with { type, ... } objects handled by the caller. */
-export function attachWebview(context: vscode.ExtensionContext, view: vscode.WebviewView, kind: string,
+export function attachWebview(context: vscode.ExtensionContext, view: { webview: vscode.Webview }, kind: string,
   receive: (data: Record<string, unknown>) => Promise<void>): void {
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
   view.webview.options = { enableScripts: true, localResourceRoots: [media] };

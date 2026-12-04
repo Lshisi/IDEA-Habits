@@ -15,6 +15,7 @@ import { ChangeGroup, FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
 import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RepoState, ShelvedChangeList, StashEntry } from './types';
 import { ChangeLists } from './changelists';
 import { GitOperations } from './gitOperations';
+import { PushView } from './push';
 
 type ViewKind = 'commit' | 'history';
 
@@ -92,6 +93,7 @@ class Controller implements vscode.Disposable {
   private readonly actions: GitActions;
   private readonly fileMenu: FileMenu;
   private readonly operations: GitOperations;
+  private readonly pushView: PushView;
   private readonly changeLists: ChangeLists;
   private readonly repos = new Map<string, NativeRepository>();
   private readonly states = new Map<string, RepoState>();
@@ -151,6 +153,7 @@ class Controller implements vscode.Disposable {
       partial: (id, file) => { this.partials.set(id, file); this.selected.add(id); this.sendChanges(); }
     });
     this.shelf = new Shelf(this.git, () => this.repos.values());
+    this.pushView = new PushView(context, this.git, this.operations, comparison => this.diff.open(comparison));
     this.actions = new GitActions(this.git, text => output.appendLine(text));
     this.fileMenu = new FileMenu(api, this.git, this.actions, this.operations, {
       draft: () => this.draft,
@@ -188,6 +191,8 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.restoreLayout', () => this.layout.restore()),
       vscode.commands.registerCommand('ideaHabits.rollback', () => this.guard(() => this.rollback(this.rowSelection.size ? this.fileGroups([...this.rowSelection]) : this.selectedChanges()))),
       vscode.commands.registerCommand('ideaHabits.updateProject', () => this.guard(() => this.updateProject())),
+      vscode.commands.registerCommand('ideaHabits.fetch', () => this.guard(() => this.projectGitAction('fetch'))),
+      vscode.commands.registerCommand('ideaHabits.push', () => this.guard(() => this.projectGitAction('push'))),
       vscode.commands.registerCommand('ideaHabits.showOutput', () => this.output.show()),
       ...['new', 'rename', 'delete', 'default', 'move'].map(action => vscode.commands.registerCommand(`ideaHabits.changeList.${action}`,
         (target?: Record<string, unknown>) => this.guard(() => this.changeListAction(action, target ?? {})))),
@@ -243,6 +248,29 @@ class Controller implements vscode.Disposable {
     const picked = await vscode.window.showQuickPick(repos.map(repo => ({ label: repoName(repo), description: repo.state.HEAD?.name,
       detail: repo.rootUri.fsPath, picked: true, repo })), { title, canPickMany: true, placeHolder: '选择本次操作的仓库' });
     return picked?.map(item => item.repo) ?? [];
+  }
+
+  private async projectGitAction(action: 'fetch' | 'push' | 'branches' | 'newBranch' | 'merge' | 'rebase' | 'remotes' | 'newTag' | 'stash', repos?: NativeRepository[]): Promise<void> {
+    if (this.busy) throw new Error('已有 Git 操作正在进行。');
+    const titles = { fetch: '获取远端更新', push: '推送', branches: '检出分支', newBranch: '新建分支', merge: '合并分支', rebase: '变基当前分支',
+      remotes: '管理远程', newTag: '新建标签', stash: '贮藏本地修改' };
+    const selected = repos ?? await this.pickRepositories(titles[action]);
+    if (!selected.length) return;
+    if (action === 'fetch') await this.finishGitAction(selected, await this.operations.fetch(selected));
+    else if (action === 'push') {
+      const refs: RefRepo[] = [];
+      for (const repo of selected) {
+        const branch = (await this.git.branches(repo)).find(branch => branch.current);
+        if (!branch) throw new Error(`${repoName(repo)} 处于分离 HEAD，请先创建分支。`);
+        refs.push({ repo, branch });
+      }
+      await this.pushView.show(refs);
+    } else if (action === 'newBranch') await this.finishGitAction(selected, await this.actions.createBranch(selected));
+    else if (action === 'stash') {
+      const groups = this.selectedChanges('all').filter(group => selected.includes(group.repo));
+      if (!groups.length) throw new Error('所选仓库没有可贮藏的本地修改。');
+      await this.fileMenu.runMany('stash', groups);
+    } else for (const repo of selected) await this.fileMenu.run(action, repo, '');
   }
 
   private fileGroups(ids: string[]): ChangeGroup[] {
@@ -496,6 +524,7 @@ class Controller implements vscode.Disposable {
   private sendChanges(): void {
     const states = this.viewStates();
     this.diff.updateSelection();
+    this.pushView.updateState();
     this.commitView.post({
       type: 'changes', repos: states, selected: [...this.selected], partial: [...this.partials.keys()],
       draft: this.draft, recent: this.recent, busy: this.busy, notice: this.notice,
@@ -840,7 +869,7 @@ class Controller implements vscode.Disposable {
       ]);
       this.notice = `已提交 ${completed.length} 个仓库`;
       await vscode.window.showInformationMessage(`已提交：${completed.map(repo => path.basename(repo.rootUri.fsPath)).join('、')}`);
-      if (push) await this.confirmPush(completed);
+      if (push) await this.openPushReview(completed);
     } catch (error) {
       const prefix = completed.length ? `已经提交：${completed.map(repo => path.basename(repo.rootUri.fsPath)).join('、')}。其余未完成。\n` : '';
       this.notice = completed.length ? '提交成功，推送未完成' : '提交未完成，请查看错误信息';
@@ -854,21 +883,15 @@ class Controller implements vscode.Disposable {
     }
   }
 
-  private async confirmPush(repos: NativeRepository[]): Promise<void> {
-    const details = repos.map(repo => `${path.basename(repo.rootUri.fsPath)} · ${repo.state.HEAD?.name || '分离 HEAD'}`).join('\n');
-    const confirmed = await vscode.window.showInformationMessage('提交完成。现在推送到远端？', { modal: true, detail: details }, '推送');
-    if (!confirmed) return;
+  private async openPushReview(repos: NativeRepository[]): Promise<void> {
+    const refs: RefRepo[] = [];
     for (const repo of repos) {
-      if (repo.state.HEAD?.upstream) { await repo.push(); continue; }
-      const branch = repo.state.HEAD?.name;
+      const branch = (await this.git.branches(repo)).find(branch => branch.current);
       if (!branch) throw new Error('分离 HEAD 不能直接推送，请先创建分支。');
-      const remotes = (await this.git.run(repo, ['remote'])).trim().split('\n').filter(Boolean);
-      if (!remotes.length) throw new Error(`${path.basename(repo.rootUri.fsPath)} 没有配置远端。`);
-      const remote = await vscode.window.showQuickPick(remotes, { title: `${path.basename(repo.rootUri.fsPath)}：选择推送远端`, placeHolder: `将创建远端分支 ${branch}` });
-      if (!remote) return;
-      await repo.push(remote, branch, true);
+      refs.push({ repo, branch });
     }
-    this.notice = '提交并推送完成';
+    await this.pushView.show(refs);
+    this.notice = '提交完成，请在推送窗口检查并确认推送';
   }
 
   private scopedRepos(): NativeRepository[] {
@@ -1174,6 +1197,12 @@ class Controller implements vscode.Disposable {
       case 'rendered': log(`webview rendered: ${kind} ${JSON.stringify(data)}`); break;
       case 'webviewError': log(`webview error: ${kind} ${String(data.message)}`); break;
       case 'refresh': if (kind === 'commit') await this.refreshAll(); else await this.loadHistory(true); break;
+      case 'projectGitAction': {
+        if (data.action === 'fetch' || data.action === 'push' || data.action === 'branches') {
+          await this.projectGitAction(data.action, kind === 'history' ? this.scopedRepos() : undefined);
+        } else if (data.action === 'update') await this.updateProject();
+        break;
+      }
       case 'changeListAction': if (kind === 'commit' && typeof data.action === 'string') await this.changeListAction(data.action, data); break;
       case 'fileAction': {
         if (this.busy || kind !== 'commit' || !FILE_ACTIONS.includes(data.action as FileAction) || !Array.isArray(data.ids) || !data.ids.every((id): id is string => typeof id === 'string')) return;
@@ -1285,6 +1314,7 @@ class Controller implements vscode.Disposable {
     for (const timer of this.saveRefreshTimers.values()) clearTimeout(timer);
     this.saveRefreshTimers.clear();
     this.diff.dispose();
+    this.pushView.dispose();
     this.logCancellation?.cancel(); this.logCancellation?.dispose();
     if (this.logTimer) clearTimeout(this.logTimer);
     for (const subscription of this.subscriptions.values()) subscription.dispose();

@@ -1,0 +1,24 @@
+.push-layout { height: 100%; display: flex; flex-direction: column; }
+.push-layout > .toolbar { padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.push-hint { color: var(--muted); padding: 0 18px; font-size: 12px; }
+.push-content { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(320px, 2fr) minmax(220px, 1fr); }
+#push-repos, #push-detail { overflow: auto; padding: 8px 18px; }
+#push-detail { border-left: 1px solid var(--line); }
+.push-repository { padding-bottom: 18px; }
+.push-repo-heading { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+.push-repo-heading input:not([type=checkbox]) { min-width: 110px; flex: 1; padding: 4px 7px; }
+.push-repo-heading select { padding: 4px 7px; }
+.push-source { color: var(--vscode-textLink-foreground); }
+.push-tracking { display: flex; align-items: center; gap: 5px; font-size: 11px; }
+.push-count { color: var(--muted); font-size: 11px; padding: 8px 0; }
+.push-commit { display: flex; width: 100%; gap: 12px; text-align: left; background: transparent; padding: 6px; }
+.push-commit:hover, .push-commit:focus { background: var(--hover); }
+.push-commit > span:not(.muted) { flex: 1; }
+.push-error { white-space: pre-wrap; color: var(--vscode-errorForeground); font: inherit; }
+.push-success { padding: 10px 0; color: var(--vscode-gitDecoration-addedResourceForeground); }
+.push-retry { display: flex; gap: 8px; }
+.push-footer { border-top: 1px solid var(--line); padding: 12px 18px; display: flex; align-items: center; justify-content: space-between; }
+.primary, .secondary { padding: 5px 14px; border-radius: 4px; }
+.primary { background: var(--blue); color: var(--vscode-button-foreground); }
+.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+@media (max-width: 700px) { .push-content { grid-template-columns: 1fr; } #push-detail { border: 0; border-top: 1px solid var(--line); } }
