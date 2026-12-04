@@ -33,7 +33,7 @@ const EXPLORER_CONTAINER = 'workbench.view.explorer';
 const MAVEN_CONTAINER = 'workbench.view.extension.idea-habits-maven';
 const HISTORY_PAGE_SIZE = 150;
 const SHELF_SCHEME = 'idea-habits-shelf';
-type CompareGroup = { repoId: string; repoName: string; base: string; target: string; left: string; right: string; files: HistoryFile[] };
+type CompareGroup = { repoId: string; repoName: string; base: string; target: string; left: string; right: string; files: HistoryFile[]; working?: boolean };
 const BRANCH_ACTIONS: BranchAction[] = ['checkout', 'newBranch', 'checkoutRebase', 'compare', 'rebaseCurrent', 'merge', 'update', 'push', 'rename', 'delete', 'workingTree'];
 type GitPathTarget = vscode.Uri | ({ webview: string } & ({ changeId: string } | { changeIds: string[] }));
 interface BufferedEdit {
@@ -154,7 +154,7 @@ class Controller implements vscode.Disposable {
     });
     this.shelf = new Shelf(this.git, () => this.repos.values());
     this.pushView = new PushView(context, this.git, this.operations, comparison => this.diff.open(comparison));
-    this.actions = new GitActions(this.git, text => output.appendLine(text));
+    this.actions = new GitActions(this.git, text => output.appendLine(text), this.operations, refs => this.pushView.show(refs));
     this.fileMenu = new FileMenu(api, this.git, this.actions, this.operations, {
       draft: () => this.draft,
       refresh: () => this.refreshAll(),
@@ -193,6 +193,9 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.updateProject', () => this.guard(() => this.updateProject())),
       vscode.commands.registerCommand('ideaHabits.fetch', () => this.guard(() => this.projectGitAction('fetch'))),
       vscode.commands.registerCommand('ideaHabits.push', () => this.guard(() => this.projectGitAction('push'))),
+      vscode.commands.registerCommand('ideaHabits.branches', () => this.guard(() => this.projectGitAction('branches'))),
+      ...(['newBranch', 'merge', 'rebase', 'remotes', 'newTag', 'stash'] as const).map(action =>
+        vscode.commands.registerCommand(`ideaHabits.${action}`, () => this.guard(() => this.projectGitAction(action)))),
       vscode.commands.registerCommand('ideaHabits.showOutput', () => this.output.show()),
       ...['new', 'rename', 'delete', 'default', 'move'].map(action => vscode.commands.registerCommand(`ideaHabits.changeList.${action}`,
         (target?: Record<string, unknown>) => this.guard(() => this.changeListAction(action, target ?? {})))),
@@ -688,18 +691,21 @@ class Controller implements vscode.Disposable {
   }
 
   /* IDEA "Compare with current branch": per repository, the files the branch adds since it diverged. */
-  private async compareWithCurrent(refs: RefRepo[]): Promise<void> {
+  private async compareWithCurrent(refs: RefRepo[], working = false): Promise<void> {
     const groups: CompareGroup[] = [];
     for (const { repo, branch } of refs) {
       const current = repo.state.HEAD?.name;
-      if (!current) continue;
-      const diff = await this.git.changesBetween(repo, 'HEAD', branch.ref);
+      if (!current && !working) continue;
+      if (working) await this.git.saveRepository(repo);
+      const diff = working ? { left: branch.ref, right: '', files: await this.git.changesWithWorkingTree(repo, branch.ref) } :
+        await this.git.changesBetween(repo, 'HEAD', branch.ref);
       groups.push({
-        repoId: repo.rootUri.toString(), repoName: path.basename(repo.rootUri.fsPath), base: current, target: branch.name, ...diff
+        repoId: repo.rootUri.toString(), repoName: path.basename(repo.rootUri.fsPath), base: working ? branch.name : current!,
+        target: working ? '工作区' : branch.name, working, ...diff
       });
     }
     if (!groups.length) throw new Error('仓库处于分离 HEAD，没有可比较的当前分支。');
-    this.compare = { title: `${refs[0].branch.name} ↔ 当前分支`, groups };
+    this.compare = { title: `${refs[0].branch.name} ↔ ${working ? '工作区' : '当前分支'}`, groups };
     ++this.detailRequest;
     this.historyDetail = undefined;
     this.historyView.post({ type: 'compare', ...this.compare });
@@ -713,7 +719,7 @@ class Controller implements vscode.Disposable {
       const empty = emptyUri(file.path);
       const source = this.git.fileUri(repo, file.path);
       const left = file.status === 'A' ? empty : this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), group.left);
-      const right = file.status === 'D' ? empty : this.api.toGitUri(source, group.right);
+      const right = file.status === 'D' ? empty : group.working ? source : this.api.toGitUri(source, group.right);
       await this.diff.open({ left, right, source, title: `${path.basename(file.path)} · ${group.repoName}（${group.base} ↔ ${group.target}）` });
       return;
     }
@@ -751,7 +757,7 @@ class Controller implements vscode.Disposable {
       return repo ? [{ repo, branch }] : [];
     });
     if (!refs.length) throw new Error('分支信息已过期，请刷新后再试。');
-    if (action === 'workingTree') { await vscode.commands.executeCommand('ideaHabits.open'); return; }
+    if (action === 'workingTree') { await this.compareWithCurrent(refs, true); return; }
     if (action === 'compare') { await this.compareWithCurrent(refs); return; }
     await this.finishGitAction(refs.map(entry => entry.repo), await this.actions.branch(action, refs));
   }

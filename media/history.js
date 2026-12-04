@@ -314,11 +314,11 @@
         { label: '重命名…', hint: 'F2', run: act('rename') });
     }
     items.push({ label: isFavorite(leaf) ? '从收藏移除' : '添加到收藏', run: () => send('toggleFavorite', { ref: leaf.ref }) });
-    if (everywhere) items.push({ label: '与工作区比较', run: act('workingTree') });
-    else {
+    items.push({ label: '与工作区比较', run: act('workingTree') });
+    if (!everywhere) {
       if (leaf.kind === 'local') items.push({ label: '基于当前分支变基并检出', run: act('checkoutRebase') });
       items.push({ label: '与当前分支比较', run: act('compare') });
-      if (leaf.kind === 'local') items.push({ label: `将当前分支变基到 '${leaf.name}'`, run: act('rebaseCurrent') });
+      if (leaf.kind !== 'tag') items.push({ label: `将当前分支变基到 '${leaf.name}'`, run: act('rebaseCurrent') });
       items.push({ label: `将 '${leaf.name}' 合并到当前分支`, run: act('merge') });
     }
     if (!everywhere) items.push('-', { label: '删除', danger: true, run: act('delete') });

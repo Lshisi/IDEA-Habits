@@ -448,8 +448,56 @@
         "enablement": "!commitBusy && (commitNoRepository || !operationInProgress)"
       },
       {
+        "command": "ideaHabits.fetch",
+        "title": "获取远端更新（Fetch）",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
         "command": "ideaHabits.push",
         "title": "推送…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.branches",
+        "title": "分支…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.newBranch",
+        "title": "新建分支…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.merge",
+        "title": "合并分支…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.rebase",
+        "title": "变基当前分支…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.remotes",
+        "title": "管理远程…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.newTag",
+        "title": "新建标签…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.stash",
+        "title": "贮藏本地修改…",
         "category": "IDEA Habits",
         "enablement": "!commitBusy"
       },

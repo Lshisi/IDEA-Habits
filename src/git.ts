@@ -312,6 +312,19 @@ export class GitClient {
     return { left, right, files: parseNameStatus(raw, JSON.stringify([repo.rootUri.toString(), left, right])) };
   }
 
+  async changesWithWorkingTree(repo: NativeRepository, ref: string): Promise<HistoryFile[]> {
+    const raw = await this.run(repo, ['diff', '--name-status', '-z', '--find-renames', ref, '--']);
+    const files = parseNameStatus(raw, JSON.stringify([repo.rootUri.toString(), ref, 'working']));
+    const paths = new Set(files.map(file => file.path));
+    for (const file of (await this.readState(repo)).changes) {
+      if (!file.untracked) continue;
+      const existing = files.find(item => item.path === file.path);
+      if (existing?.status === 'D') existing.status = 'M';
+      else if (!paths.has(file.path)) files.push({ id: JSON.stringify([repo.rootUri.toString(), ref, file.path]), path: file.path, status: 'A' });
+    }
+    return files;
+  }
+
   async branchExists(repo: NativeRepository, name: string): Promise<boolean> {
     return !!(await this.run(repo, ['branch', '--list', name])).trim();
   }

@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { errorText, GitClient } from './git';
-import { Branch, BranchPushTarget, Commit, NativeRepository } from './types';
+import { Branch, Commit, NativeRepository } from './types';
+import { GitOperations } from './gitOperations';
 
 export interface RefRepo {
   repo: NativeRepository;
@@ -15,7 +16,8 @@ const name = (repo: NativeRepository) => path.basename(repo.rootUri.fsPath);
 
 /* IDEA's branch context menu (Git log → branch tree), applied to every repository holding the branch. */
 export class GitActions {
-  constructor(private readonly git: GitClient, private readonly log: (text: string) => void) {}
+  constructor(private readonly git: GitClient, private readonly log: (text: string) => void,
+    private readonly operations: GitOperations, private readonly push: (refs: RefRepo[]) => Promise<void>) {}
 
   private async confirm(message: string, repos: NativeRepository[], action: string): Promise<boolean> {
     const choice = await vscode.window.showWarningMessage(message, {
@@ -25,7 +27,7 @@ export class GitActions {
   }
 
   private async newName(title: string, current: string, repos: NativeRepository[]): Promise<string | undefined> {
-    return vscode.window.showInputBox({
+    const value = await vscode.window.showInputBox({
       title, prompt: '输入新的分支名称', value: current, ignoreFocusOut: true,
       validateInput: async value => {
         const candidate = value.trim();
@@ -38,43 +40,68 @@ export class GitActions {
         return undefined;
       }
     });
+    return value?.trim();
   }
 
   private async execute(repo: NativeRepository, args: string[]): Promise<void> {
     this.log(`${name(repo)} · git ${args.join(' ')}`);
-    await this.git.run(repo, args, undefined, false);
+    await this.git.run(repo, args, undefined, false, { LC_ALL: 'C', GIT_EDITOR: 'true' });
   }
 
-  private async pushBranch(refs: RefRepo[]): Promise<string> {
-    const targets: { repo: NativeRepository; branch: Branch; target: BranchPushTarget }[] = [];
-    for (const { repo, branch } of refs) {
-      const target = await this.git.branchPushTarget(repo, branch.ref);
-      if (!target.remote) {
-        const remotes = await this.git.remotes(repo);
-        if (!remotes.length) throw new Error(`${name(repo)} 没有配置远端。`);
-        const remote = await vscode.window.showQuickPick(remotes, { title: `${name(repo)}：选择 ${branch.name} 的推送远端` });
-        if (!remote) return '已取消。';
-        target.remote = remote;
-      }
-      targets.push({ repo, branch, target });
+  private async checkout(repo: NativeRepository, branch: Branch): Promise<void> {
+    if (branch.kind === 'tag') {
+      await this.operations.smartCheckout(repo, () => this.execute(repo, ['checkout', '--detach', branch.ref])); return;
     }
-    const details = targets.map(({ repo, branch, target }) => `${name(repo)}：${branch.name} → ${target.remote}/${target.destination.slice('refs/heads/'.length)}`);
-    const choice = await vscode.window.showWarningMessage(`推送本地分支 ${refs[0].branch.name}？`, { modal: true, detail: details.join('\n') }, '推送');
-    if (choice !== '推送') return '已取消。';
-    const results: string[] = [];
-    for (const { repo, branch, target } of targets) {
-      try {
-        const args = ['push', '--no-follow-tags'];
-        if (target.setUpstream) args.push('--set-upstream');
-        await this.execute(repo, [...args, '--', target.remote, `${branch.ref}:${target.destination}`]);
-        results.push(`${name(repo)} · 已推送 ${branch.name}`);
-      } catch (error) {
-        const message = `${name(repo)} · 推送失败，${errorText(error)}`;
-        this.log(message);
-        results.push(message);
-      }
+    if (branch.kind === 'local') {
+      await this.operations.smartCheckout(repo, () => this.execute(repo, ['checkout', branch.name])); return;
     }
-    return results.join('\n');
+    const remote = repo.state.remotes.map(item => item.name).sort((a, b) => b.length - a.length)
+      .find(remote => branch.ref.startsWith(`refs/remotes/${remote}/`));
+    if (!remote) throw new Error('远程分支所属的远端已不存在。');
+    let local = branch.ref.slice(`refs/remotes/${remote}/`.length);
+    const existing = (await this.git.branches(repo, `refs/heads/${local}`))[0];
+    let rebase = false;
+    if (existing && existing.upstream?.ref !== branch.ref) {
+      const option = await vscode.window.showQuickPick([
+        { label: `检出已有本地分支 ${local}`, description: existing.upstream?.ref ?? '未配置上游', action: 'local' },
+        { label: `检出并变基到 ${branch.name}`, description: '保留本地提交，并将所选远程分支设为上游', action: 'rebase' },
+        { label: '使用其他本地分支名称…', action: 'new' }
+      ], { title: `${name(repo)} · 已存在同名本地分支`, placeHolder: '该本地分支没有跟踪所选远程分支，请选择处理方式' });
+      if (!option) throw new Error('已取消检出。');
+      if (option.action === 'new') {
+        const created = await this.newName(`从 ${branch.name} 新建本地分支`, '', [repo]);
+        if (!created) throw new Error('已取消检出。');
+        local = created;
+      } else rebase = option.action === 'rebase';
+    }
+    const exists = await this.git.branchExists(repo, local);
+    await this.operations.smartCheckout(repo, () => this.execute(repo, exists ? ['checkout', local] : ['checkout', '-b', local, '--track', branch.ref]));
+    if (rebase) {
+      await this.execute(repo, ['branch', `--set-upstream-to=${branch.ref}`, '--', local]);
+      await this.operations.preserve(repo, '检出并变基', () => this.execute(repo, ['rebase', branch.ref]));
+    }
+  }
+
+  private async checkoutMany(refs: RefRepo[]): Promise<string> {
+    const completed: { repo: NativeRepository; previous: string }[] = [];
+    try {
+      return await this.operations.each('检出分支', refs.map(ref => ref.repo), async repo => {
+        const branch = refs.find(ref => ref.repo === repo)!.branch;
+        const previous = repo.state.HEAD?.name ?? repo.state.HEAD?.commit;
+        await this.checkout(repo, branch);
+        if (previous) completed.push({ repo, previous });
+        return `已检出 ${branch.name}`;
+      });
+    } catch (error) {
+      if (completed.length && await this.confirm('部分仓库未能检出，是否将已完成的仓库切回原分支？', completed.map(item => item.repo), '切回原分支')) {
+        await this.operations.each('恢复原分支', completed.map(item => item.repo), async repo => {
+          const previous = completed.find(item => item.repo === repo)!.previous;
+          await this.operations.smartCheckout(repo, () => this.execute(repo, ['checkout', previous]));
+          return `已切回 ${previous}`;
+        });
+      }
+      throw error;
+    }
   }
 
   async branch(action: BranchAction, refs: RefRepo[]): Promise<string | undefined> {
@@ -88,65 +115,68 @@ export class GitActions {
           const targets = refs.filter(ref => !ref.branch.current);
           if (!targets.length) return `${title} 已经是当前分支。`;
           if (!await this.confirm(`检出分支 ${title}？`, targets.map(ref => ref.repo), '检出')) return '已取消。';
-          for (const ref of targets) await this.execute(ref.repo, ['checkout', ref.branch.name]);
+          return this.checkoutMany(targets);
         } else if (branch.kind === 'remote') {
-          const local = title.replace(/^[^/]+\//, '');
-          if (!await this.confirm(`检出远程分支 ${title}，创建并跟踪本地分支 ${local}？`, repos, '检出')) return '已取消。';
-          for (const ref of refs) {
-            if (await this.git.branchExists(ref.repo, local)) await this.execute(ref.repo, ['checkout', local]);
-            else await this.execute(ref.repo, ['checkout', '-b', local, '--track', ref.branch.name]);
-          }
+          if (!await this.confirm(`检出远程分支 ${title}？`, repos, '检出')) return '已取消。';
+          return this.checkoutMany(refs);
         } else {
           if (!await this.confirm(`检出标签 ${title}（分离 HEAD）？`, repos, '检出')) return '已取消。';
-          for (const ref of refs) await this.execute(ref.repo, ['checkout', ref.branch.name]);
+          return this.checkoutMany(refs);
         }
-        return `已检出 ${title}`;
       }
       case 'newBranch': {
         const created = await this.newName(`从 ${title} 新建分支`, '', repos);
         if (!created) return '已取消。';
         if (!await this.confirm(`从 ${title} 创建并检出分支 ${created}？`, repos, '创建')) return '已取消。';
-        for (const ref of refs) await this.execute(ref.repo, ['checkout', '-b', created, ref.branch.name]);
-        return `已创建分支 ${created}`;
+        return this.operations.each('新建分支', repos, async repo => {
+          const ref = refs.find(ref => ref.repo === repo)!;
+          await this.operations.smartCheckout(repo, () => this.execute(repo, ['checkout', '-b', created, ref.branch.ref]));
+          return `已创建分支 ${created}`;
+        });
       }
       case 'checkoutRebase': {
         if (!await this.confirm(`检出 ${title}，并把 ${title} 变基到当前分支之上？`, repos, '变基')) return '已取消。';
-        for (const ref of refs) {
-          const current = ref.repo.state.HEAD?.name;
-          if (!current || current === ref.branch.name) continue;
-          await this.execute(ref.repo, ['checkout', ref.branch.name]);
-          await this.execute(ref.repo, ['rebase', current]);
-        }
-        return `已检出并变基 ${title}`;
+        return this.operations.each('检出并变基', repos, async repo => {
+          const current = repo.state.HEAD?.name;
+          const selected = refs.find(ref => ref.repo === repo)!.branch;
+          if (!current || current === selected.name) return '已是当前分支';
+          await this.operations.preserve(repo, '检出并变基', async () => {
+            await this.execute(repo, ['checkout', selected.name]); await this.execute(repo, ['rebase', current]);
+          });
+          return `已检出并变基 ${title}`;
+        });
       }
       case 'rebaseCurrent': {
         if (!await this.confirm(`将各仓库的当前分支变基到 ${title} 之上？`, repos, '变基')) return '已取消。';
-        for (const ref of refs) await this.execute(ref.repo, ['rebase', ref.branch.name]);
-        return `已变基到 ${title}`;
+        return this.operations.each('变基当前分支', repos, async repo => {
+          await this.operations.preserve(repo, '变基', () => this.execute(repo, ['rebase', refs.find(ref => ref.repo === repo)!.branch.ref]));
+          return `已变基到 ${title}`;
+        });
       }
       case 'merge': {
         if (!await this.confirm(`将 ${title} 合并到各仓库的当前分支？`, repos, '合并')) return '已取消。';
-        for (const ref of refs) await this.execute(ref.repo, ['merge', '--no-edit', ref.branch.name]);
-        return `已合并 ${title}`;
+        return this.operations.each('合并分支', repos, async repo => {
+          await this.operations.preserve(repo, '合并', () => this.execute(repo, ['merge', '--no-edit', '--', refs.find(ref => ref.repo === repo)!.branch.ref]));
+          return `已合并 ${title}`;
+        });
       }
       case 'update': {
-        const results: string[] = [];
-        for (const { repo, branch } of refs) {
-          let result: string;
-          try { result = await this.git.updateBranch(repo, branch.ref); }
-          catch (error) { result = `更新失败，${errorText(error)}`; }
-          const note = `${name(repo)} · ${result}`;
-          this.log(note);
-          results.push(note);
-        }
-        return results.join('\n');
+        return this.operations.each('更新所选分支', repos, async repo => {
+          const selected = refs.find(ref => ref.repo === repo)!.branch;
+          await this.operations.ready(repo);
+          if (selected.current) return this.operations.updateOne(repo, this.operations.updateMode, this.operations.preserveChanges);
+          return this.git.updateBranch(repo, selected.ref);
+        });
       }
-      case 'push': return this.pushBranch(refs);
+      case 'push': await this.push(refs); return undefined;
       case 'rename': {
         const renamed = await this.newName(`重命名分支 ${title}`, title, repos);
         if (!renamed || renamed === title) return '已取消。';
-        for (const ref of refs) await this.execute(ref.repo, ['branch', '-m', ref.branch.name, renamed]);
-        return `已重命名为 ${renamed}`;
+        return this.operations.each('重命名分支', repos, async repo => {
+          await this.operations.ready(repo);
+          await this.execute(repo, ['branch', '-m', refs.find(ref => ref.repo === repo)!.branch.name, renamed]);
+          return `已重命名为 ${renamed}`;
+        });
       }
       case 'delete': {
         const targets = branch.kind === 'local' ? refs.filter(ref => !ref.branch.current) : refs;
@@ -154,24 +184,29 @@ export class GitActions {
         if (!targets.length) return `${title} 是当前分支，不能删除。`;
         if (!await this.confirm(branch.kind === 'local' ? `删除分支 ${title}？` : branch.kind === 'remote' ? `删除远程分支 ${title}？` : `删除标签 ${title}？`,
           targets.map(ref => ref.repo), '删除')) return '已取消。';
-        for (const ref of targets) {
+        return this.operations.each('删除分支或标签', targets.map(ref => ref.repo), async repo => {
+          const ref = targets.find(ref => ref.repo === repo)!;
+          await this.operations.ready(repo);
           if (branch.kind === 'local') {
             try { await this.execute(ref.repo, ['branch', '-d', ref.branch.name]); }
             catch (error) {
+              if (!/not fully merged/i.test(errorText(error))) throw error;
               const force = await vscode.window.showWarningMessage(`${name(ref.repo)}：${title} 没有完全合并，仍要强制删除？`, {
                 modal: true, detail: error instanceof Error ? error.message : String(error)
               }, '强制删除');
-              if (force !== '强制删除') continue;
+              if (force !== '强制删除') return '已取消删除';
               await this.execute(ref.repo, ['branch', '-D', ref.branch.name]);
             }
           } else if (branch.kind === 'remote') {
-            const [remote, ...rest] = ref.branch.name.split('/');
-            await this.execute(ref.repo, ['push', remote, '--delete', rest.join('/')]);
+            const remote = repo.state.remotes.map(item => item.name).sort((a, b) => b.length - a.length)
+              .find(remote => ref.branch.ref.startsWith(`refs/remotes/${remote}/`));
+            if (!remote) throw new Error('远端已不存在。');
+            await repo.push(remote, `:refs/heads/${ref.branch.ref.slice(`refs/remotes/${remote}/`.length)}`);
           } else {
             await this.execute(ref.repo, ['tag', '-d', ref.branch.name]);
           }
-        }
-        return skipped ? `已删除 ${title}（${skipped} 个仓库中它是当前分支，已跳过）` : `已删除 ${title}`;
+          return skipped ? `已删除 ${title}（另有 ${skipped} 个仓库为当前分支，已跳过）` : `已删除 ${title}`;
+        });
       }
       case 'workingTree':
       case 'compare':
@@ -181,8 +216,10 @@ export class GitActions {
 
   async checkoutRevision(commit: Commit, repo: NativeRepository): Promise<string | undefined> {
     if (!await this.confirm(`检出修订版本 ${commit.hash.slice(0, 7)}（分离 HEAD）？`, [repo], '检出')) return '已取消。';
-    await this.execute(repo, ['checkout', commit.hash]);
-    return `已检出 ${commit.hash.slice(0, 7)}`;
+    return this.operations.each('检出修订', [repo], async repo => {
+      await this.operations.smartCheckout(repo, () => this.execute(repo, ['checkout', '--detach', commit.hash]));
+      return `已检出 ${commit.hash.slice(0, 7)}`;
+    });
   }
 
   /* IDEA log toolbar "New Branch": create from HEAD and check out, in every repository in scope. */
@@ -191,8 +228,10 @@ export class GitActions {
     const created = await this.newName('新建分支', '', repos);
     if (!created) return '已取消。';
     if (!await this.confirm(`在当前提交上创建并检出分支 ${created}？`, repos, '创建')) return '已取消。';
-    for (const repo of repos) await this.execute(repo, ['checkout', '-b', created]);
-    return `已创建分支 ${created}`;
+    return this.operations.each('新建分支', repos, async repo => {
+      await this.operations.smartCheckout(repo, () => this.execute(repo, ['checkout', '-b', created]));
+      return `已创建分支 ${created}`;
+    });
   }
 
   async resetTo(commit: Commit, repo: NativeRepository): Promise<string | undefined> {
@@ -203,7 +242,10 @@ export class GitActions {
     ], { title: `将 ${name(repo)} 的当前分支重置到 ${commit.hash.slice(0, 7)}`, placeHolder: '选择重置方式' });
     if (!mode) return '已取消。';
     if (!await this.confirm(`以 ${mode.label} 方式重置 ${name(repo)} 的当前分支到 ${commit.hash.slice(0, 7)}？`, [repo], '重置')) return '已取消。';
-    await this.execute(repo, ['reset', mode.args, commit.hash]);
-    return `已重置到 ${commit.hash.slice(0, 7)}`;
+    return this.operations.each('重置当前分支', [repo], async repo => {
+      await this.operations.ready(repo); await this.git.saveRepository(repo);
+      await this.execute(repo, ['reset', mode.args, commit.hash]);
+      return `已重置到 ${commit.hash.slice(0, 7)}`;
+    });
   }
 }

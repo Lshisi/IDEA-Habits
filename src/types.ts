@@ -16,6 +16,8 @@ export interface NativeRepository {
   status(): Promise<void>;
   fetch(options: { remote?: string; ref?: string; all?: boolean; prune?: boolean }): Promise<void>;
   push(remoteName?: string, branchName?: string, setUpstream?: boolean): Promise<void>;
+  addRemote(name: string, url: string): Promise<void>;
+  removeRemote(name: string): Promise<void>;
 }
 
 export interface GitApi {

@@ -331,14 +331,31 @@ export class FileMenu {
   /* IDEA "Manage Remotes": the built-in Git prompts for the name and URL. */
   private async remotes(repo: NativeRepository): Promise<void> {
     const current = await this.git.remotes(repo);
-    type RemotePick = vscode.QuickPickItem & { action: 'add' | 'remove' };
+    type RemotePick = vscode.QuickPickItem & { action: 'add' | 'remove' | 'edit' };
     const picked = await vscode.window.showQuickPick<RemotePick>([
       { label: '$(add) 添加远程…', action: 'add' },
+      { label: '$(edit) 编辑远程 URL…', action: 'edit', description: current.join('、') },
       { label: '$(remove) 移除远程…', action: 'remove', description: current.join('、') || '没有远程' }
     ], { title: `管理远程 · ${name(repo)}`, placeHolder: current.length ? `远程：${current.join('、')}` : '这个仓库还没有远程' });
     if (!picked) return;
-    if (picked.action === 'add') await vscode.commands.executeCommand('git.addRemote');
-    else if (current.length) await vscode.commands.executeCommand('git.removeRemote');
+    const remote = picked.action === 'add' ? await vscode.window.showInputBox({ title: `${name(repo)} · 远程名称`,
+      validateInput: value => !value.trim() || value.startsWith('-') || /[\s:]/.test(value) || current.includes(value.trim()) ? '请输入未使用的远程名称。' : undefined }) :
+      await vscode.window.showQuickPick(current, { title: `${name(repo)} · 选择远程` });
+    if (!remote) return;
+    if (picked.action === 'remove') {
+      if (await vscode.window.showWarningMessage(`移除远程 ${remote}？`, { modal: true, detail: name(repo) }, '移除') !== '移除') return;
+      await this.operations.each('移除远程', [repo], async repo => { await repo.removeRemote(remote); return `已移除 ${remote}`; });
+    } else {
+      const url = await vscode.window.showInputBox({ title: `${name(repo)} · ${remote} 的远程 URL`,
+        value: picked.action === 'edit' ? (await this.git.run(repo, ['remote', 'get-url', '--', remote])).trim() : '',
+        validateInput: value => value.trim() ? undefined : '请输入远程 URL。' });
+      if (!url) return;
+      await this.operations.each('保存远程', [repo], async repo => {
+        if (picked.action === 'add') await repo.addRemote(remote.trim(), url.trim());
+        else await this.git.run(repo, ['remote', 'set-url', '--', remote, url.trim()], undefined, false);
+        return `已保存 ${remote}`;
+      });
+    }
     await this.hooks.refresh();
   }
 }
