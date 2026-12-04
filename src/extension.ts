@@ -200,6 +200,8 @@ class Controller implements vscode.Disposable {
       ...['new', 'rename', 'delete', 'default', 'move'].map(action => vscode.commands.registerCommand(`ideaHabits.changeList.${action}`,
         (target?: Record<string, unknown>) => this.guard(() => this.changeListAction(action, target ?? {})))),
       vscode.commands.registerCommand('ideaHabits.gitFile.clone', () => this.busy ? undefined : vscode.commands.executeCommand('git.clone')),
+      ...(['commit', 'shelf'] as const).map(tab => vscode.commands.registerCommand(`ideaHabits.commitView.${tab}`,
+        () => this.commitView.post({ type: 'showTab', tab }))),
       vscode.commands.registerCommand('ideaHabits.commitView.stash', () => this.guard(() => this.showStashTab())),
       vscode.commands.registerCommand('ideaHabits.commitView.log', () => vscode.commands.executeCommand('ideaHabits.history.focus')),
       ...['directories', 'name', 'path', 'status', 'recycled'].map(option => vscode.commands.registerCommand(`ideaHabits.commitView.${option}`,
@@ -528,6 +530,8 @@ class Controller implements vscode.Disposable {
     const states = this.viewStates();
     this.diff.updateSelection();
     this.pushView.updateState();
+    void vscode.commands.executeCommand('setContext', 'commitBusy', this.busy);
+    void vscode.commands.executeCommand('setContext', 'commitNoRepository', states.length === 0);
     this.commitView.post({
       type: 'changes', repos: states, selected: [...this.selected], partial: [...this.partials.keys()],
       draft: this.draft, recent: this.recent, busy: this.busy, notice: this.notice,
@@ -1227,10 +1231,18 @@ class Controller implements vscode.Disposable {
         }
         break;
       }
-      case 'tab':
+      case 'tab': {
+        if (kind !== 'commit' || (data.tab !== 'commit' && data.tab !== 'shelf' && data.tab !== 'stash')) break;
+        if (data.fileSort !== 'name' && data.fileSort !== 'path' && data.fileSort !== 'status') break;
+        this.commitView.describe(data.tab === 'commit' ? '提交' : data.tab === 'shelf' ? '搁置' : '贮藏', '');
+        await Promise.all([
+          vscode.commands.executeCommand('setContext', 'commitTab', data.tab),
+          vscode.commands.executeCommand('setContext', 'commitFileSort', data.fileSort)
+        ]);
         if (data.tab === 'shelf') await this.sendShelves();
         else if (data.tab === 'stash') await this.sendStashes();
         break;
+      }
       case 'rollback':
       case 'shelveSilently': {
         if (kind !== 'commit' || !Array.isArray(data.ids) || !data.ids.every((id): id is string => typeof id === 'string')) return;

@@ -1,13 +1,7 @@
 /* Commit tool window (left sidebar): 提交 | 搁置 | 贮藏. Loaded by ui.js for body[data-view="commit"]. */
 body[data-view="commit"] { --bg: var(--vscode-sideBar-background, #191a1c); --tree-inset: 6px; --tree-indent: 18px; }
 .commit-layout { display: flex; flex-direction: column; height: 100%; }
-.commit-heading { display: flex; align-items: center; justify-content: space-between; padding-right: 6px; border-bottom: 1px solid var(--line); }
-.commit-tabs { display: flex; gap: 6px; padding: 5px 8px; flex: 0 0 auto; }
-.commit-tab { background: transparent; border: 1px solid transparent; padding: 3px 7px; font-size: 13px; color: var(--fg); border-radius: 6px; }
-.commit-tab:hover { color: var(--fg); }
-.commit-tab.active { color: var(--fg); background: var(--hover); border-color: var(--vscode-widget-border, var(--line)); }
-.commit-tab.active:focus { border-color: var(--vscode-focusBorder); }
-#commit-toolbar { gap: 2px; padding: 5px 8px; }
+#commit-toolbar { gap: 2px; padding: 5px 8px; overflow-x: auto; flex-shrink: 0; }
 #commit-toolbar .tool-button { position: relative; width: 24px; min-width: 24px; height: 24px; padding: 3px; }
 .view-options::after { content: ''; position: absolute; right: 2px; bottom: 2px; border: 2px solid transparent; border-bottom-color: currentColor; border-right-color: currentColor; }
 .tab-body { flex: 1; min-height: 80px; display: flex; flex-direction: column; }

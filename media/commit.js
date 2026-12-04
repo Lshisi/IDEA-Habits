@@ -10,13 +10,13 @@
       accepts: file => !file.untracked && file.changelistId === list.id })),
     { key: 'unversioned', title: '未版本控制的文件', accepts: file => file.untracked }
   ];
-  const TABS = [['commit', '提交'], ['shelf', '搁置'], ['stash', '贮藏']];
+  const TABS = ['commit', 'shelf', 'stash'];
   const collapsed = new Set(saved.collapsed || []);
   const collapsedGroups = new Set(saved.collapsedGroups || []);
   const expandedEntries = new Set(saved.expandedEntries || []);
   const stashFiles = new Map();
   const requestedFiles = new Set();
-  let tab = TABS.some(([id]) => id === saved.tab) ? saved.tab : 'commit';
+  let tab = TABS.includes(saved.tab) ? saved.tab : 'commit';
   let state = { repos: [], selected: [], recent: [], draft: '', busy: false, notice: '', discovering: false,
     changeLists: [{ id: 'default', name: '更改', message: '' }], activeList: 'default', defaultList: 'default', operations: [] };
   let shelves = { repos: [], showRecycled: false };
@@ -32,10 +32,10 @@
   let fileSort = saved.fileSort || 'name';
   let draftTimer;
   const persistFolders = () => persist({ tab, collapsed: [...collapsed], collapsedGroups: [...collapsedGroups], expandedEntries: [...expandedEntries] });
+  const sendViewState = () => send('tab', { tab, fileSort });
 
   function buildCommit() {
     app.innerHTML = `<main class="commit-layout">
-      <div class="commit-heading"><nav class="commit-tabs" role="tablist">${TABS.map(([id, label]) => `<button type="button" role="tab" class="commit-tab" data-tab="${id}">${label}</button>`).join('')}</nav><button id="commit-more" class="tool-button" title="更多 Git 操作" aria-label="更多 Git 操作" aria-haspopup="menu"><span class="codicon codicon-ellipsis"></span></button></div>
       <div class="toolbar" id="commit-toolbar"></div>
       <div class="git-operations" id="commit-operations" hidden></div>
       <div id="tab-body" class="tab-body"></div>
@@ -46,18 +46,6 @@
         <div id="commit-notice" class="notice" role="status"></div>
       </footer>
     </main>`;
-    for (const node of app.querySelectorAll('.commit-tab')) node.addEventListener('click', () => switchTab(node.dataset.tab));
-    const more = byId('commit-more');
-    more.addEventListener('contextmenu', () => {
-      const noRepository = !state.repos.length;
-      more.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commitMore', preventDefaultContextMenuItems: true,
-        commitTab: tab, commitFileSort: fileSort, commitNoRepository: noRepository, commitBusy: state.busy,
-        ...(noRepository || state.busy ? { operationInProgress: true, gitRebaseInProgress: false } : {}) });
-    });
-    more.addEventListener('click', () => {
-      const rect = more.getBoundingClientRect();
-      more.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: rect.left, clientY: rect.bottom }));
-    });
     const message = byId('commit-message');
     message.addEventListener('input', () => {
       state.draft = message.value;
@@ -88,22 +76,16 @@
   }
 
   function switchTab(next) {
-    if (!TABS.some(([id]) => id === next) || tab === next) return;
+    if (!TABS.includes(next) || tab === next) return;
     tab = next;
     persistFolders();
     renderToolbar();
     renderTab();
-    send('tab', { tab });
+    sendViewState();
   }
 
   function renderTab() {
     const body = byId('tab-body');
-    for (const node of app.querySelectorAll('.commit-tab')) {
-      const active = node.dataset.tab === tab;
-      node.hidden = node.dataset.tab === 'stash' && !active;
-      node.classList.toggle('active', active);
-      node.setAttribute('aria-selected', String(active));
-    }
     byId('commit-footer').hidden = tab !== 'commit';
     if (tab === 'commit') {
       if (!byId('change-tree')) body.innerHTML = '<div id="change-tree" class="change-tree" role="tree" aria-multiselectable="true" aria-label="待提交文件"></div>';
@@ -140,7 +122,7 @@
         tool('git-stash-apply', '应用所选贮藏（保留贮藏）', () => entryTool('stash', 'apply'), 'needs-entry'),
         tool('eye', '显示差异', () => expandSelected('stash'), 'needs-entry'),
         tool('trash', '丢弃所选贮藏', () => entryTool('stash', 'drop'), 'needs-entry'),
-        tool('refresh', '刷新贮藏列表', () => send('tab', { tab })));
+        tool('refresh', '刷新贮藏列表', sendViewState));
     }
     if (tab !== 'stash') {
       const options = tool('options', '视图选项', showViewOptions, 'view-options');
@@ -192,7 +174,7 @@
     if (tab === 'commit') {
       items.push('-');
       for (const [sort, label] of [['name', '按文件名排序'], ['path', '按路径排序'], ['status', '按状态排序']]) {
-        items.push({ id: sort, label, icon: fileSort === sort ? 'codicon-check' : '', run: () => { fileSort = sort; persist({ fileSort }); renderChanges(); } });
+        items.push({ id: sort, label, icon: fileSort === sort ? 'codicon-check' : '', run: () => { fileSort = sort; persist({ fileSort }); sendViewState(); renderChanges(); } });
       }
     }
     if (tab === 'shelf') items.push({ id: 'recycled', label: '显示已删除的搁置', icon: shelves.showRecycled ? 'codicon-check' : '', run: () => {
@@ -614,7 +596,7 @@
       renderEntries('shelf');
     }
   });
-  on('stashChanged', () => { if (tab === 'stash') send('tab', { tab }); });
+  on('stashChanged', () => { if (tab === 'stash') sendViewState(); });
   on('stash', message => {
     stashes = { repos: message.repos };
     /* stash@{n} names shift after every apply or drop, so cached file lists no longer refer to the same entry. */
@@ -643,5 +625,5 @@
   /* buildCommit renders immediately; "ready" goes out once the handlers above can receive the answer. */
   buildCommit();
   ready();
-  if (tab !== 'commit') send('tab', { tab });
+  sendViewState();
 })();
