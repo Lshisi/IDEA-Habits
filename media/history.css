@@ -15,7 +15,7 @@ body[data-view="history"] { font-size: 12px; }
 .history-content { --tree: 21%; --detail: 19%; flex: 1; min-height: 0; display: grid; grid-template-columns: 30px min(var(--tree), 37%) 1px minmax(0, 1fr) 1px min(var(--detail), 37%); }
 .log-side-toolbar { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0; border-right: 1px solid var(--line); overflow: hidden; }
 .side-button { width: 24px; height: 24px; padding: 0; font-size: 15px; border-radius: 4px; background: transparent; flex: 0 0 24px; }
-.side-button:hover:not(:disabled) { background: var(--hover); }
+.side-button:hover:not([aria-disabled="true"]) { background: var(--hover); }
 .side-button.checked { color: #e2b53d; }
 .side-separator { width: 16px; height: 1px; margin: 3px 0; background: var(--line); flex: 0 0 1px; }
 .branch-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }

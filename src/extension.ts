@@ -35,8 +35,10 @@ const MAVEN_CONTAINER = 'workbench.view.extension.idea-habits-maven';
 const HISTORY_PAGE_SIZE = 150;
 const SHELF_SCHEME = 'idea-habits-shelf';
 type CompareGroup = { repoId: string; repoName: string; base: string; target: string; left: string; right: string; files: HistoryFile[]; working?: boolean };
-const BRANCH_ACTIONS: BranchAction[] = ['checkout', 'newBranch', 'checkoutRebase', 'compare', 'rebaseCurrent', 'merge', 'update', 'push', 'rename', 'delete', 'workingTree'];
+const BRANCH_ACTIONS: BranchAction[] = ['checkout', 'newBranch', 'checkoutRebase', 'compare', 'rebaseCurrent', 'merge', 'update', 'push', 'rename', 'delete', 'workingTree',
+  'setUpstream', 'unsetUpstream'];
 type GitPathTarget = vscode.Uri | ({ webview: string } & ({ changeId: string } | { changeIds: string[] }));
+type RefPick = vscode.QuickPickItem & { ref?: string };
 interface BufferedEdit {
   repoId: string;
   change?: Change;
@@ -47,6 +49,8 @@ let logger: vscode.OutputChannel;
 function log(text: string): void { logger?.appendLine(text); }
 const repoName = (repo: NativeRepository) => path.basename(repo.rootUri.fsPath);
 const firstLine = (text: string) => text.split('\n')[0].trim();
+/* A log scope may be a commit hash: the log then continues from that commit. */
+const isHash = (ref: string) => /^[0-9a-f]{7,64}$/.test(ref);
 
 class View implements vscode.WebviewViewProvider {
   view?: vscode.WebviewView;
@@ -129,6 +133,8 @@ class Controller implements vscode.Disposable {
   private historyDetail?: HistoryDetail;
   private compare?: { title: string; groups: CompareGroup[] };
   private favorites: string[];
+  /* IDEA's "Recent" branches by repository: the local branches checked out last. */
+  private recentBranches: Record<string, string[]>;
   private historyColumns: { tree: number; detail: number } | undefined;
   private logTimer?: ReturnType<typeof setTimeout>;
   private disposed = false;
@@ -157,7 +163,8 @@ class Controller implements vscode.Disposable {
     });
     this.shelf = new Shelf(this.git, () => this.repos.values());
     this.pushView = new PushView(context, this.git, this.operations, comparison => this.diff.open(comparison));
-    this.actions = new GitActions(this.git, text => output.appendLine(text), this.operations, refs => this.pushView.show(refs));
+    this.actions = new GitActions(this.git, text => output.appendLine(text), this.operations, refs => this.pushView.show(refs),
+      (repo, branch) => this.rememberCheckout(repo, branch));
     this.fileMenu = new FileMenu(api, this.git, this.actions, this.operations, {
       draft: () => this.draft,
       refresh: () => this.refreshAll(),
@@ -173,6 +180,7 @@ class Controller implements vscode.Disposable {
     this.recent = context.workspaceState.get<string[]>('recentMessages', []);
     this.historyColumns = context.workspaceState.get<{ tree: number; detail: number }>('historyColumns');
     this.favorites = context.workspaceState.get<string[]>('favoriteBranches', []);
+    this.recentBranches = context.workspaceState.get<Record<string, string[]>>('recentBranches', {});
     this.commitView = new View(context, 'commit', (kind, data) => this.receive(kind, data), kind => this.ready(kind));
     this.historyView = new View(context, 'history', (kind, data) => this.receive(kind, data), kind => this.ready(kind));
     context.subscriptions.push(
@@ -203,6 +211,15 @@ class Controller implements vscode.Disposable {
       ...['new', 'rename', 'delete', 'default', 'move'].map(action => vscode.commands.registerCommand(`ideaHabits.changeList.${action}`,
         (target?: Record<string, unknown>) => this.guard(() => this.changeListAction(action, target ?? {})))),
       vscode.commands.registerCommand('ideaHabits.gitFile.clone', () => this.busy ? undefined : vscode.commands.executeCommand('git.clone')),
+      vscode.commands.registerCommand('ideaHabits.git.init', () => this.guard(() => this.initRepository())),
+      vscode.commands.registerCommand('ideaHabits.git.applyPatch', () => this.guard(() => this.applyPatch(false))),
+      vscode.commands.registerCommand('ideaHabits.git.applyPatchFromClipboard', () => this.guard(() => this.applyPatch(true))),
+      vscode.commands.registerCommand('ideaHabits.commitView.diff', () => this.guard(async () => {
+        const id = this.diffTarget();
+        if (id) await this.openChange(id);
+      })),
+      vscode.commands.registerCommand('ideaHabits.commitView.amend', () => this.commitView.post({ type: 'toggleAmend' })),
+      vscode.commands.registerCommand('ideaHabits.log.goToRef', () => this.guard(() => this.goToRef())),
       ...(['commit', 'shelf'] as const).map(tab => vscode.commands.registerCommand(`ideaHabits.commitView.${tab}`,
         () => this.commitView.post({ type: 'showTab', tab }))),
       vscode.commands.registerCommand('ideaHabits.commitView.stash', () => this.guard(() => this.showStashTab())),
@@ -228,7 +245,10 @@ class Controller implements vscode.Disposable {
             if (ids.length !== selectedUris.length) throw new Error('批量文件操作请选择有本地改动的文件。');
             await this.fileMenu.runMany(action, this.fileGroups(ids));
           } else await this.explorerFileAction(action, target);
-        })))
+        }))),
+      /* IDEA "Open In | Finder": one command per platform, so the menu names the file manager the IDE names. */
+      ...(['revealFinder', 'revealExplorer'] as const).map(command => vscode.commands.registerCommand(`ideaHabits.gitFile.${command}`,
+        (target?: GitPathTarget) => this.guard(() => this.revealChange(target))))
     );
     for (const repo of api.repositories) this.addRepo(repo);
   }
@@ -353,6 +373,57 @@ class Controller implements vscode.Disposable {
     const { repo, file } = this.explorerFile(uri);
     const change = this.viewStates().find(state => state.id === repo.rootUri.toString())?.changes.find(item => item.path === file);
     await this.fileMenu.run(action, repo, file, change);
+  }
+
+  /* The working file of a change in the Commit tool window; the menu offers this for one file at a time. */
+  private async revealChange(target?: GitPathTarget): Promise<void> {
+    if (!target || target instanceof vscode.Uri || target.webview !== 'ideaHabits.changes') return;
+    const ids = 'changeIds' in target ? target.changeIds : [target.changeId];
+    const { repo, change } = this.findChange(ids[0]);
+    await this.reveal(this.git.fileUri(repo, change.path));
+  }
+
+  /* IDEA "Show Diff" (⌘D) in the Commit tool window: the highlighted file, else the first included one. */
+  private diffTarget(): string | undefined {
+    return [...(this.rowSelection.size ? this.rowSelection : this.selected)][0];
+  }
+
+  /* IDEA "Create Git Repository": the built-in Git extension picks the folder (when there are several) and opens
+   * the repository it created, which then shows up here like any other. */
+  private async initRepository(): Promise<void> {
+    await vscode.commands.executeCommand('git.init', (vscode.workspace.workspaceFolders?.length ?? 0) === 1);
+    await this.refreshAll();
+  }
+
+  /* IDEA "Apply Patch": from a patch file, or from the clipboard, onto the working tree of the chosen repositories. */
+  private async applyPatch(fromClipboard: boolean): Promise<void> {
+    if (this.busy) throw new Error('已有 Git 操作正在进行。');
+    const patch = fromClipboard ? await vscode.env.clipboard.readText() : await this.readPatchFile();
+    if (!patch.trim()) { await vscode.window.showInformationMessage(fromClipboard ? '剪贴板中没有补丁。' : '补丁文件是空的。'); return; }
+    const repos = await this.pickRepositories('应用补丁');
+    if (repos.length) await this.finishGitAction(repos, await this.operations.applyPatch(repos, patch));
+  }
+
+  private async readPatchFile(): Promise<string> {
+    const [uri] = await vscode.window.showOpenDialog({ title: '应用补丁', canSelectMany: false, filters: { Patch: ['patch', 'diff'] } }) ?? [];
+    return uri ? Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8') : '';
+  }
+
+  /* Finder has nothing to select for a path that is not on disk: a file deleted from the working tree
+   * reveals its folder. The files of a remote workspace live on the other machine and cannot be revealed. */
+  private async reveal(uri: vscode.Uri): Promise<void> {
+    if (vscode.env.remoteName && !vscode.env.remoteName.startsWith('wsl')) {
+      throw new Error('文件在远程主机上，无法在本机的文件管理器中显示。');
+    }
+    await vscode.commands.executeCommand('revealFileInOS', await this.onDisk(uri) ? uri : vscode.Uri.file(path.dirname(uri.fsPath)));
+  }
+
+  private async onDisk(uri: vscode.Uri): Promise<boolean> {
+    try { await vscode.workspace.fs.stat(uri); return true; }
+    catch (error) {
+      if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') return false;
+      throw error;
+    }
   }
 
   private async applyGitPathAction(action: 'add' | 'ignore', target?: GitPathTarget): Promise<void> {
@@ -560,7 +631,7 @@ class Controller implements vscode.Disposable {
       type: 'changes', repos: states, selected: [...this.selected], partial: [...this.partials.keys()],
       draft: this.draft, recent: this.recent, busy: this.busy, notice: this.notice,
       changeLists: this.changeLists.state.lists, activeList: this.changeLists.state.activeId, defaultList: this.changeLists.state.defaultId,
-      operations: this.operations.snapshot,
+      operations: this.operations.snapshot, noRepository: this.repos.size === 0,
       discovering: this.states.size < this.repos.size
     });
   }
@@ -619,7 +690,7 @@ class Controller implements vscode.Disposable {
       const perRepo = await Promise.all(repos.map(async ([id, repo], index) => {
         const branches = await sources[index];
         if (request !== this.historyRequest) return { commits: [], hasMore: false, branches, authors: [] };
-        const inScope = !ref || ref === ALL_BRANCHES || branches.some(branch => branch.ref === ref);
+        const inScope = !ref || ref === ALL_BRANCHES || isHash(ref) || branches.some(branch => branch.ref === ref);
         if (!inScope) return { commits: [], hasMore: false, branches, authors: [] };
         const authors = this.authorLists.get(id) ?? new Map<string, Promise<string[]>>();
         this.authorLists.set(id, authors);
@@ -635,7 +706,7 @@ class Controller implements vscode.Disposable {
         const key = JSON.stringify([ref, file, limit, filter]);
         let page = pages.get(key);
         if (!page) {
-          page = await this.git.log(repo, ref, limit + 1, file ? [file] : undefined, filter, cancellation.token);
+          page = await this.git.log(repo, ref, limit + 1, file ? [file] : undefined, filter, cancellation.token, undefined, !!file);
           if (pages.size >= 12) pages.delete(pages.keys().next().value!);
           pages.set(key, page);
         }
@@ -651,7 +722,8 @@ class Controller implements vscode.Disposable {
       this.historyView.post({
         type: 'history', commits: this.commits, ...(changed ? { branches: this.branches } : {}),
         repos: [...this.states.values()].map(({ id, name, branch }) => ({ id, name, branch })),
-        repoId: this.historyRepo, ref: this.historyRef, path: this.historyPath, hasMore: perRepo.some(group => group.hasMore), columns: this.historyColumns, favorites: this.favorites,
+        repoId: this.historyRepo, ref: this.historyRef, path: this.historyPath, hasMore: perRepo.some(group => group.hasMore), columns: this.historyColumns,
+        favorites: this.favorites, recent: this.recentBranches, noRepository: this.repos.size === 0,
         filter, authors: [...new Set(perRepo.flatMap(group => group.authors))].sort(), operations: this.operations.snapshot, operationBusy: this.busy
       });
     } catch (error) {
@@ -663,16 +735,16 @@ class Controller implements vscode.Disposable {
 
   private scopeLabel(): string {
     if (this.historyRef === ALL_BRANCHES) return '所有分支';
-    if (this.historyRef) return this.historyRef.replace(/^refs\/(heads|remotes|tags)\//, '');
+    if (this.historyRef) return isHash(this.historyRef) ? this.historyRef.slice(0, 8) : this.historyRef.replace(/^refs\/(heads|remotes|tags)\//, '');
     const names = new Set([...this.states.values()]
       .filter(repo => !this.historyRepo || repo.id === this.historyRepo)
       .map(repo => repo.branch.replace(/^分离 HEAD .*$/, 'HEAD')));
     return names.size === 1 ? [...names][0] : 'HEAD';
   }
 
-  /* IDEA's "Branch: <name>" filter chip: pick any branch of any repository from one list. */
-  private async pickBranch(): Promise<void> {
-    type Pick = vscode.QuickPickItem & { ref?: string };
+  /* IDEA's branch popup list: HEAD, all branches, then every branch, remote branch and tag of the repositories in
+   * scope grouped by ref; `description` names the repositories holding the ref. */
+  private refItems(): RefPick[] {
     const grouped = new Map<string, { kind: Branch['kind']; repos: string[]; current: boolean }>();
     for (const branch of this.branches) {
       const entry = grouped.get(branch.ref) || { kind: branch.kind, repos: [], current: false };
@@ -683,7 +755,7 @@ class Controller implements vscode.Disposable {
     const head = [...this.states.values()]
       .filter(repo => !this.historyRepo || repo.id === this.historyRepo)
       .map(repo => `${repo.name}: ${repo.branch}`);
-    const items: Pick[] = [
+    const items: RefPick[] = [
       { label: '$(target) HEAD（当前分支）', description: head.length > 1 ? `${head.length} 个仓库` : head[0], ref: '' },
       { label: '$(git-branch) 所有分支', description: '包含所有仓库的本地、远程分支与标签', ref: ALL_BRANCHES }
     ];
@@ -700,7 +772,7 @@ class Controller implements vscode.Disposable {
       const entries = [...grouped.entries()].filter(([, entry]) => entry.kind === kind).sort(([left, leftEntry], [right, rightEntry]) =>
         rank(left, leftEntry.current) - rank(right, rightEntry.current) || left.localeCompare(right, undefined, { sensitivity: 'base', numeric: true }));
       if (!entries.length) continue;
-      items.push({ label: labels[kind], kind: vscode.QuickPickItemKind.Separator } as Pick);
+      items.push({ label: labels[kind], kind: vscode.QuickPickItemKind.Separator } as RefPick);
       for (const [ref, entry] of entries) {
         const name = ref.replace(/^refs\/(heads|remotes|tags)\//, '');
         items.push({
@@ -709,13 +781,61 @@ class Controller implements vscode.Disposable {
         });
       }
     }
-    const picked = await vscode.window.showQuickPick(items, {
+    return items;
+  }
+
+  /* IDEA's "Branch: <name>" filter chip: pick any branch of any repository from one list. */
+  private async pickBranch(): Promise<void> {
+    const picked = await vscode.window.showQuickPick(this.refItems(), {
       title: 'Git 日志 · 选择分支', matchOnDescription: true, placeHolder: '选择要查看日志的分支'
     });
     if (!picked || picked.kind === vscode.QuickPickItemKind.Separator) return;
     this.historyRef = picked.ref ?? '';
     this.historyLimit = HISTORY_PAGE_SIZE;
     await this.loadHistory();
+  }
+
+  /* The log continues from `ref` (a branch, tag or hash) in the repository that has it; `hash` is then selected. */
+  private async showAt(repoId: string, ref: string, hash: string): Promise<void> {
+    this.historyRepo = repoId;
+    this.historyPath = '';
+    this.historyRef = ref;
+    this.historyLimit = HISTORY_PAGE_SIZE;
+    await this.loadHistory();
+    this.historyView.post({ type: 'focusCommit', key: JSON.stringify([repoId, hash]) });
+  }
+
+  /* IDEA "Go To Hash/Branch/Tag" (⌘F in the log): the log continues from the commit a name or a hash points to.
+   * Text that matches no listed ref is read as a hash or revision in each repository in scope. */
+  private async goToRef(): Promise<void> {
+    const repos = this.scopedRepos();
+    if (!repos.length) return;
+    const picker = vscode.window.createQuickPick<RefPick>();
+    picker.title = 'Git 日志 · 转到哈希/分支/标签';
+    picker.placeholder = '输入哈希、分支或标签名称';
+    picker.matchOnDescription = true;
+    picker.items = this.refItems();
+    const chosen = await new Promise<RefPick | string | undefined>(resolve => {
+      const listeners = [picker.onDidAccept(() => resolve(picker.activeItems[0] || picker.value.trim() || undefined)),
+        picker.onDidHide(() => resolve(undefined))];
+      picker.onDidHide(() => listeners.forEach(listener => listener.dispose()));
+      picker.show();
+    });
+    picker.dispose();
+    if (chosen === undefined) return;
+    if (typeof chosen === 'string') {
+      for (const repo of repos) {
+        const hash = await this.git.resolveRevision(repo, chosen).catch(() => undefined);
+        if (hash) { await this.showAt(repo.rootUri.toString(), hash, hash); return; }
+      }
+      throw new Error(`没有找到提交或引用：${chosen}`);
+    }
+    if (chosen.ref === undefined) return;
+    /* A ref the repositories in scope do not have is looked up in the others. */
+    const branch = this.branches.find(item => item.ref === chosen.ref && (!this.historyRepo || item.repoId === this.historyRepo)) ??
+      this.branches.find(item => item.ref === chosen.ref);
+    if (branch) await this.showAt(branch.repoId, chosen.ref, branch.commit);
+    else { this.historyRef = chosen.ref; this.historyLimit = HISTORY_PAGE_SIZE; await this.loadHistory(); }
   }
 
   /* IDEA "Compare with current branch": per repository, the files the branch adds since it diverged. */
@@ -739,19 +859,138 @@ class Controller implements vscode.Disposable {
     this.historyView.post({ type: 'compare', ...this.compare });
   }
 
-  private async openCompareFile(id: unknown): Promise<void> {
+  /* A file listed in the log's details: of the selected commit, where the left side is the parent revision, or
+   * of a branch comparison, where it is the compared branch and `right` is undefined for the working tree.
+   * `file` is the file as of that revision (its name before a rename, in the file history); `local` is the working
+   * file it is compared with, the one whose history is shown. */
+  private historyFile(id: unknown): { repo: NativeRepository; file: HistoryFile; base: string; right?: string; title: string; localTitle: string;
+    local: string; source: vscode.Uri } {
+    if (typeof id !== 'string') throw new Error('请选择一个文件。');
+    const detail = this.historyDetail;
+    const commit = this.commits.find(item => item.key === detail?.key);
+    const repo = commit && this.repos.get(commit.repoId);
+    const committed = detail?.files.find(item => item.id === id);
+    if (detail && commit && repo && committed) {
+      const hash = commit.hash.slice(0, 7);
+      const local = this.historyPath || committed.path;
+      const name = path.basename(local);
+      return { repo, file: committed, base: detail.parent, right: commit.hash, title: `${name} · ${hash}`,
+        localTitle: `${name} · 提交 ${hash} 之前 ↔ 本地`, local, source: this.git.fileUri(repo, local) };
+    }
     for (const group of this.compare?.groups || []) {
       const file = group.files.find(item => item.id === id);
-      const repo = this.repos.get(group.repoId);
-      if (!file || !repo) continue;
-      const empty = emptyUri(file.path);
-      const source = this.git.fileUri(repo, file.path);
-      const left = file.status === 'A' ? empty : this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), group.left);
-      const right = file.status === 'D' ? empty : group.working ? source : this.api.toGitUri(source, group.right);
-      await this.diff.open({ left, right, source, title: `${path.basename(file.path)} · ${group.repoName}（${group.base} ↔ ${group.target}）` });
-      return;
+      const owner = this.repos.get(group.repoId);
+      if (!file || !owner) continue;
+      return { repo: owner, file, base: group.left, right: group.working ? undefined : group.right,
+        title: `${path.basename(file.path)} · ${group.repoName}（${group.base} ↔ ${group.target}）`,
+        localTitle: `${path.basename(file.path)} · ${group.base} ↔ 本地`, local: file.path, source: this.git.fileUri(owner, file.path) };
     }
-    throw new Error('文件状态已变化，请刷新后重新选择。');
+    throw new Error('文件列表已变化，请重新选择。');
+  }
+
+  /* The file as it was in `base`; an addition, or the root commit, has nothing on the left. */
+  private baseVersion(repo: NativeRepository, file: HistoryFile, base: string): vscode.Uri {
+    return file.status === 'A' || !base ? emptyUri(file.path) : this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), base);
+  }
+
+  private async openCompareFile(id: unknown): Promise<void> {
+    const { repo, file, base, right, title, source } = this.historyFile(id);
+    await this.diff.open({ left: this.baseVersion(repo, file, base),
+      right: file.status === 'D' || !right ? emptyUri(file.path) : this.api.toGitUri(this.git.fileUri(repo, file.path), right), source, title });
+  }
+
+  /* IDEA "Show Diff with Local" from the log's changes browser: the base revision against the working file. */
+  private async compareHistoryFileWithLocal(id: unknown): Promise<void> {
+    const { repo, file, base, localTitle, source } = this.historyFile(id);
+    await this.diff.open({ left: this.baseVersion(repo, file, base), right: await this.onDisk(source) ? source : emptyUri(file.path), source, title: localTitle });
+  }
+
+  private async openHistorySource(id: unknown): Promise<void> {
+    const { local, source } = this.historyFile(id);
+    if (!await this.onDisk(source)) { void vscode.window.showInformationMessage(`${path.basename(local)} 在工作区中不存在。`); return; }
+    await vscode.commands.executeCommand('vscode.open', source, { preview: false });
+  }
+
+  private async revealHistoryFile(id: unknown): Promise<void> {
+    const { source } = this.historyFile(id);
+    await this.reveal(source);
+  }
+
+  /* IDEA "Show History for Revision": the file's history up to the selected commit, or up to the tip of a
+   * compared branch. */
+  private async showRevisionHistory(id: unknown): Promise<void> {
+    const { repo, file, right } = this.historyFile(id);
+    if (right) await this.showFileHistory(repo, file.path, right);
+  }
+
+  /* IDEA "Open Repository Version" and "Annotate Revision": the file of that revision, read-only; the annotation
+   * is the blame decoration VS Code draws for a `git:` document up to its revision. */
+  private async showRevisionFile(id: unknown, annotate: boolean): Promise<void> {
+    const { repo, file, right } = this.historyFile(id);
+    if (!right || file.status === 'D') { await vscode.window.showInformationMessage(`${path.basename(file.path)} 在这个提交中不存在。`); return; }
+    const document = await vscode.workspace.openTextDocument(this.api.toGitUri(this.git.fileUri(repo, file.path), right));
+    await vscode.window.showTextDocument(document, { preview: false });
+    if (annotate) await vscode.commands.executeCommand('git.blame.toggleEditorDecoration');
+  }
+
+  /* IDEA "Apply Selected Changes" / "Revert Selected Changes": this file's change of the commit, applied to the
+   * working tree or undone there. `git apply` changes nothing unless the whole change fits. */
+  private async applyRevisionFile(id: unknown, reverse: boolean): Promise<void> {
+    const { repo, file, base, right, local } = this.historyFile(id);
+    if (!right) throw new Error('与工作区的比较没有可应用的提交。');
+    const action = reverse ? '还原所选更改' : '应用所选更改';
+    await this.finishGitAction([repo], await this.operations.each(action, [repo], async repo => {
+      await this.operations.ready(repo);
+      const paths = [...new Set([file.oldPath, file.path, local])].filter((path): path is string => !!path);
+      await this.git.saveChanges(repo, paths.map(path => ({ path })));
+      const patch = await this.git.between(repo, base, right, [file]);
+      await this.git.run(repo, ['apply', ...(reverse ? ['--reverse'] : []), '--whitespace=nowarn', '-'], patch, false);
+      return `已${reverse ? '还原' : '应用'} ${file.path}`;
+    }));
+  }
+
+  /* IDEA "Get": the selected revision of the file replaces the working copy. */
+  private async getRevisionFile(id: unknown): Promise<void> {
+    const { repo, file, right, local, source } = this.historyFile(id);
+    if (!right || file.status === 'D') { await vscode.window.showInformationMessage(`${path.basename(file.path)} 在这个提交中不存在。`); return; }
+    const short = right.slice(0, 7);
+    if (await vscode.window.showWarningMessage(`用提交 ${short} 的版本替换本地文件？`, { modal: true,
+      detail: `${repoName(repo)}\n${local}\n本地未提交的修改将丢失。` }, '获取') !== '获取') return;
+    await this.finishGitAction([repo], await this.operations.each('获取文件版本', [repo], async repo => {
+      await this.operations.ready(repo);
+      await this.git.saveChanges(repo, [{ path: local }]);
+      await vscode.workspace.fs.writeFile(source, await this.git.content(repo, right, file.path));
+      return `已获取 ${path.basename(local)}`;
+    }));
+  }
+
+  /* IDEA "Create Patch from Changes" in the log: the right-clicked file, or every file of the selected commit. */
+  private async revisionPatch(data: Record<string, unknown>): Promise<{ repo: NativeRepository; patch: Buffer; name: string }> {
+    if (typeof data.id === 'string') {
+      const { repo, file, base, right } = this.historyFile(data.id);
+      if (!right) throw new Error('与工作区的比较没有可创建补丁的提交。');
+      return { repo, patch: await this.git.between(repo, base, right, [file]), name: `${path.basename(file.path, path.extname(file.path))}.patch` };
+    }
+    const commit = this.commits.find(item => item.key === data.key);
+    const repo = commit && this.repos.get(commit.repoId);
+    if (!commit || !repo) throw new Error('请先选中一条提交。');
+    /* The details may list one file only (file history): the patch is the whole commit. */
+    const detail = await this.git.detail(repo, commit);
+    return { repo, patch: await this.git.between(repo, detail.parent, commit.hash, detail.files), name: `${commit.hash.slice(0, 8)}.patch` };
+  }
+
+  private async exportRevisionPatch(data: Record<string, unknown>): Promise<void> {
+    const { repo, patch, name } = await this.revisionPatch(data);
+    const target = await vscode.window.showSaveDialog({ title: '创建补丁', defaultUri: vscode.Uri.joinPath(repo.rootUri, name),
+      filters: { Patch: ['patch', 'diff'] } });
+    if (target) await vscode.workspace.fs.writeFile(target, patch);
+  }
+
+  /* IDEA's "Recent" branches: the five local branches checked out last in each repository. */
+  private rememberCheckout(repo: NativeRepository, branch: string): void {
+    const id = repo.rootUri.toString();
+    this.recentBranches = { ...this.recentBranches, [id]: [branch, ...(this.recentBranches[id] ?? []).filter(item => item !== branch)].slice(0, 5) };
+    void this.context.workspaceState.update('recentBranches', this.recentBranches);
   }
 
   private async finishGitAction(repos: NativeRepository[], notice: string | undefined): Promise<void> {
@@ -837,20 +1076,6 @@ class Controller implements vscode.Disposable {
       return;
     }
     await this.diff.open(workingDiff(this.api, this.git, repo, change));
-  }
-
-  private async openHistoryFile(id: unknown): Promise<void> {
-    const detail = this.historyDetail;
-    const file = detail?.files.find(item => item.id === id);
-    const commit = this.commits.find(item => item.key === detail?.key);
-    const repo = commit && this.repos.get(commit.repoId);
-    if (!detail || !file || !commit || !repo) throw new Error('请先选中一条提交。');
-    const empty = emptyUri(file.path);
-    const source = this.git.fileUri(repo, file.path);
-    const left = file.status === 'A' || !detail.parent ? empty :
-      this.api.toGitUri(this.git.fileUri(repo, file.oldPath || file.path), detail.parent);
-    const right = file.status === 'D' ? empty : this.api.toGitUri(source, commit.hash);
-    await this.diff.open({ left, right, source, title: `${path.basename(file.path)} · ${commit.hash.slice(0, 7)}` });
   }
 
   private async filesToCommit(group: ChangeGroup): Promise<Change[]> {
@@ -1025,10 +1250,11 @@ class Controller implements vscode.Disposable {
     await vscode.commands.executeCommand('ideaHabits.open');
   }
 
-  /* IDEA "Show History" of a file: the log narrows to its repository and path until the file chip is closed. */
-  private async showFileHistory(repo: NativeRepository, file: string): Promise<void> {
+  /* IDEA "Show History" of a file: the log narrows to its repository and path until the file chip is closed, and
+   * follows the file through renames. With a revision the history stops there ("Show History for Revision"). */
+  private async showFileHistory(repo: NativeRepository, file: string, ref = ''): Promise<void> {
     this.historyRepo = repo.rootUri.toString();
-    this.historyRef = '';
+    this.historyRef = ref;
     this.historyPath = file;
     this.historyLimit = HISTORY_PAGE_SIZE;
     await vscode.commands.executeCommand('ideaHabits.history.focus');
@@ -1117,6 +1343,9 @@ class Controller implements vscode.Disposable {
       const name = path.basename(selected?.path ?? list.fileName, path.extname(selected?.path ?? list.fileName));
       const uri = await vscode.window.showSaveDialog({ title: '从搁置创建补丁', defaultUri: vscode.Uri.joinPath(repo.rootUri, `${name}.patch`), filters: { Patch: ['patch', 'diff'] } });
       if (uri) await vscode.workspace.fs.writeFile(uri, patch);
+    } else if (action === 'reveal') {
+      if (!selected) throw new Error('请选择一个文件。');
+      await this.reveal(this.shelf.workingFile(repo, selected));
     } else if (action === 'openFile' || action === 'diffNewTab' || action === 'compareLocal') {
       const file = selected ?? (list.files.length === 1 ? list.files[0] : (await vscode.window.showQuickPick(
         list.files.map(item => ({ label: item.path, file: item })), { title: `选择要比较的文件 · ${list.name}` }))?.file);
@@ -1158,7 +1387,7 @@ class Controller implements vscode.Disposable {
   }
 
   private async stashAction(data: Record<string, unknown>): Promise<void> {
-    if (this.busy && data.action !== 'files' && data.action !== 'openFile') throw new Error('已有 Git 操作正在进行。');
+    if (this.busy && data.action !== 'files' && data.action !== 'openFile' && data.action !== 'reveal') throw new Error('已有 Git 操作正在进行。');
     if (data.action === 'create') { await this.createStash(); return; }
     const { repo, entry } = this.findStash(data.id);
     const action = data.action;
@@ -1178,6 +1407,10 @@ class Controller implements vscode.Disposable {
       await this.sendStashes();
     } else if (action === 'files') {
       this.commitView.post({ type: 'stashFiles', id: entry.id, files: await this.git.stashFiles(repo, entry) });
+    } else if (action === 'reveal') {
+      const file = (await this.git.stashFiles(repo, entry)).find(item => item.id === data.fileId);
+      if (!file) throw new Error('文件列表已变化，请刷新后重试。');
+      await this.reveal(this.git.fileUri(repo, file.path));
     } else if (action === 'openFile') {
       const file = (await this.git.stashFiles(repo, entry)).find(item => item.id === data.fileId);
       if (!file) throw new Error('文件列表已变化，请刷新后重试。');
@@ -1232,12 +1465,15 @@ class Controller implements vscode.Disposable {
       case 'webviewError': log(`webview error: ${kind} ${String(data.message)}`); break;
       case 'refresh': if (kind === 'commit') await this.refreshAll(); else await this.loadHistory(true); break;
       case 'projectGitAction': {
+        if (data.action === 'clone') { await vscode.commands.executeCommand('git.clone'); break; }
         if (data.action === 'fetch' || data.action === 'push' || data.action === 'branches') {
           await this.projectGitAction(data.action, kind === 'history' ? this.scopedRepos() : undefined);
         } else if (data.action === 'update') await this.updateProject();
         break;
       }
       case 'changeListAction': if (kind === 'commit' && typeof data.action === 'string') await this.changeListAction(data.action, data); break;
+      case 'initRepository': await this.initRepository(); break;
+      case 'amendMessage': await this.sendAmendMessage(); break;
       case 'fileAction': {
         if (this.busy || kind !== 'commit' || !FILE_ACTIONS.includes(data.action as FileAction) || !Array.isArray(data.ids) || !data.ids.every((id): id is string => typeof id === 'string')) return;
         await this.fileMenu.runMany(data.action as FileAction, this.fileGroups(data.ids)); break;
@@ -1252,7 +1488,7 @@ class Controller implements vscode.Disposable {
           if (selected) await this.operations.resolve(repo, selected.file.path);
         } else if (data.action === 'continue' || data.action === 'skip' || data.action === 'abort' || data.action === 'restore') {
           await this.finishGitAction([repo], await this.operations.resume(repo, data.action));
-        }
+        } else if (data.action === 'revertResolved') await this.finishGitAction([repo], await this.operations.revertResolved(repo));
         break;
       }
       case 'tab': {
@@ -1306,10 +1542,20 @@ class Controller implements vscode.Disposable {
       case 'openDiff': await this.openChange(data.id); break;
       case 'commit': await this.doCommit(data.push === true, data.amend === true); break;
       case 'pickBranch': await this.pickBranch(); break;
+      case 'goToRef': await this.goToRef(); break;
       case 'branchAction': await this.branchAction(data); break;
       case 'toggleFavorite': await this.toggleFavorite(data.ref); break;
       case 'commitAction': await this.commitAction(data); break;
       case 'openCompareFile': await this.openCompareFile(data.id); break;
+      case 'compareHistoryFile': await this.compareHistoryFileWithLocal(data.id); break;
+      case 'openHistorySource': await this.openHistorySource(data.id); break;
+      case 'revealFile': await this.revealHistoryFile(data.id); break;
+      case 'fileHistory': await this.showRevisionHistory(data.id); break;
+      case 'openRevision': await this.showRevisionFile(data.id, false); break;
+      case 'annotateRevision': await this.showRevisionFile(data.id, true); break;
+      case 'applyFile': await this.applyRevisionFile(data.id, data.reverse === true); break;
+      case 'getFile': await this.getRevisionFile(data.id); break;
+      case 'createPatch': await this.exportRevisionPatch(data); break;
       case 'copyText': if (typeof data.text === 'string') await vscode.env.clipboard.writeText(data.text); break;
       case 'columns': {
         if (typeof data.tree !== 'number' || typeof data.detail !== 'number') return;
@@ -1327,7 +1573,7 @@ class Controller implements vscode.Disposable {
       case 'historyScope': {
         if (typeof data.repoId !== 'string' || typeof data.ref !== 'string') return;
         if (data.repoId && !this.repos.has(data.repoId)) return;
-        if (data.ref && data.ref !== ALL_BRANCHES && !data.ref.startsWith('refs/')) return;
+        if (data.ref && data.ref !== ALL_BRANCHES && !data.ref.startsWith('refs/') && !isHash(data.ref)) return;
         if (data.repoId === this.historyRepo && data.ref === this.historyRef && (data.path || '') === this.historyPath) return;
         this.historyRepo = data.repoId;
         this.historyRef = data.ref;
@@ -1342,12 +1588,23 @@ class Controller implements vscode.Disposable {
         const repo = commit && this.repos.get(commit.repoId);
         if (!commit || !repo) return;
         const request = ++this.detailRequest;
-        const detail = await this.git.detail(repo, commit);
+        /* In the file history only the followed file is listed, under the name it had in this commit, unless all
+         * the files of the commit were asked for. */
+        const detail = await this.git.detail(repo, commit, data.all === true || !this.historyPath ? undefined : commit.followedPath);
         if (request === this.detailRequest && this.commits.some(item => item.key === commit.key)) { this.historyDetail = detail; this.historyView.post({ type: 'detail', detail }); }
         break;
       }
-      case 'openHistoryFile': await this.openHistoryFile(data.id); break;
+      case 'openHistoryFile': await this.openCompareFile(data.id); break;
     }
+  }
+
+  /* IDEA "Amend commit": the message of the commit the selected repository is about to replace. */
+  private async sendAmendMessage(): Promise<void> {
+    const repos = [...new Set(this.selectedChanges().map(group => group.repo))];
+    if (repos.length !== 1) return;
+    const repo = repos[0];
+    const head = repo.state.HEAD?.commit ? await this.git.headMessage(repo) : { hash: '', message: '' };
+    this.commitView.post({ type: 'amendMessage', ...head, subject: firstLine(head.message) });
   }
 
   dispose(): void {

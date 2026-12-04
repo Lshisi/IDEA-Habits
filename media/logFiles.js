@@ -3,7 +3,8 @@
   const { element, button, ideaIcon, fileIcon, statusClass } = window.ideaKit;
   const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-  function tree(files, selected, open) {
+  /* `activate` previews the file's diff; `menu(file, event)` opens the context menu on the row. */
+  function tree(files, selected, activate, menu) {
     const root = { folders: new Map(), files: [], count: files.length };
     for (const file of files) {
       const parts = file.path.split('/');
@@ -29,17 +30,19 @@
         const summary = element('summary');
         summary.append(ideaIcon('right'), ideaIcon('folder'), element('span', 'folder-name', name),
           element('span', 'folder-count', `${child.count} 个文件`));
-        summary.title = name;
+        summary.dataset.tip = name;
         group.append(summary, render(child));
         level.append(group);
       }
       for (const { file, name } of folder.files.sort((left, right) => order.compare(left.name, right.name))) {
-        const row = button('', file.oldPath ? `${file.oldPath} → ${file.path}` : file.path, () => {
+        const choose = () => {
           const list = level.closest('.detail-files');
           list.querySelector('.chosen')?.classList.remove('chosen');
           row.classList.add('chosen');
-          open(file.id);
-        }, 'history-file' + (file.id === selected ? ' chosen' : ''));
+        };
+        const row = button('', file.oldPath ? `${file.oldPath} → ${file.path}` : file.path, () => { choose(); activate(file.id); },
+          'history-file' + (file.id === selected ? ' chosen' : ''));
+        row.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); choose(); menu?.(file, event); });
         row.append(fileIcon(file.path), element('span', `history-file-path ${statusClass(file.status)}`, name));
         level.append(row);
       }

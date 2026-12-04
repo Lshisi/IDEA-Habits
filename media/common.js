@@ -6,6 +6,11 @@
   const vscode = acquireVsCodeApi();
   const app = document.getElementById('app');
   const kind = document.body.dataset.view;
+  const mac = navigator.userAgentData.platform === 'macOS';
+  /* Toolbar captions follow the keybindings in package.json: the glyphs IDEA shows on macOS, the keys elsewhere. */
+  const shortcut = (macKeys, otherKeys) => (mac ? `⌘${macKeys}` : `Ctrl+${otherKeys}`);
+  /* IDEA "Open In": the file manager is part of the label, so the menu reads the same as in the IDE. */
+  const revealLabel = mac ? '在“访达”中显示' : '在文件管理器中显示';
   /* Each webview keeps one persisted snapshot (expand state, draft tab, column widths ...). */
   let saved = vscode.getState() || {};
   const persist = patch => { saved = { ...saved, ...patch }; vscode.setState(saved); };
@@ -44,10 +49,12 @@
     }
     return icon;
   }
+  /* `title` is the tooltip text; an icon-only button also needs it as its accessible name. */
   const button = (text, title, callback, className = 'tool-button') => {
-    const node = element('button', className, text);
-    node.title = title;
+    const node = window.ideaTip.actionable(element('button', className, text));
     node.type = 'button';
+    if (title) node.dataset.tip = title;
+    if (!text) node.setAttribute('aria-label', title);
     node.addEventListener('click', callback);
     return node;
   };
@@ -89,7 +96,7 @@
   function caret(open, key, store, rerender) {
     const node = element('button', 'caret');
     node.type = 'button';
-    node.title = open ? '折叠' : '展开';
+    node.dataset.tip = open ? '折叠' : '展开';
     node.append(element('span', `codicon ${open ? 'codicon-chevron-down' : 'codicon-chevron-right'}`));
     node.addEventListener('click', event => {
       event.preventDefault();
@@ -157,7 +164,7 @@
       menu.append(node);
     }
     menu.addEventListener('keydown', event => {
-      const entries = [...menu.querySelectorAll(':scope > .menu-item:not(:disabled)')];
+      const entries = [...menu.querySelectorAll(':scope > .menu-item:not([aria-disabled="true"])')];
       const index = entries.indexOf(document.activeElement);
       let next;
       if (event.key === 'ArrowDown') next = entries[(index + 1) % entries.length];
@@ -165,7 +172,7 @@
       else if (event.key === 'Home') next = entries[0];
       else if (event.key === 'End') next = entries[entries.length - 1];
       else if (event.key === 'ArrowRight' && document.activeElement?.classList.contains('has-submenu')) {
-        document.activeElement.click(); menus[depth + 1]?.querySelector('.menu-item:not(:disabled)')?.focus();
+        document.activeElement.click(); menus[depth + 1]?.querySelector('.menu-item:not([aria-disabled="true"])')?.focus();
       } else if (event.key === 'ArrowLeft' && depth > 0) {
         const parent = menu.menuParent;
         while (menus.length > depth) menus.pop().remove();
@@ -183,10 +190,11 @@
     menus.push(menu);
   }
   function showMenu(items, x, y) {
+    window.ideaTip.hide();
     closeMenu();
     menuOrigin = document.activeElement;
     openLevel(items, x, y, 0);
-    menus[0]?.querySelector('.menu-item:not(:disabled)')?.focus({ preventScroll: true });
+    menus[0]?.querySelector('.menu-item:not([aria-disabled="true"])')?.focus({ preventScroll: true });
   }
   document.addEventListener('pointerdown', event => { if (menus.some(menu => menu.contains(event.target))) return; closeMenu(); });
   window.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu(true); });
@@ -205,6 +213,8 @@
   window.addEventListener('message', event => {
     const message = event.data;
     if (!message || typeof message.type !== 'string') return;
+    /* The handlers re-render their trees; a tooltip whose anchor is about to be replaced goes with it. */
+    window.ideaTip.hide();
     for (const handler of handlers.get(message.type) || []) handler(message);
   });
   /* Call once the renderer is built and its handlers are registered: the extension host answers "ready" with data. */
@@ -219,7 +229,7 @@
       const label = state.conflicts ? `${state.conflicts} 个冲突` : state.operation ? `${state.operation} 进行中` : '本地修改待恢复';
       row.append(element('strong', '', state.repoName), element('span', 'git-operation-label', label));
       const action = (label, action, disabled = false) => {
-        const node = button(label, label, () => send('operationAction', { repoId: state.repoId, action }), 'operation-button');
+        const node = button(label, '', () => send('operationAction', { repoId: state.repoId, action }), 'operation-button');
         node.disabled = busy || disabled; row.append(node);
       };
       if (state.conflicts) action('解决冲突', 'resolve');
@@ -228,6 +238,8 @@
         if (state.operation !== 'merge') action('跳过', 'skip');
         action('中止', 'abort');
       } else if (state.pending) action(state.pending.phase === 'saved' ? '恢复本地修改' : '完成恢复', 'restore', !!state.conflicts);
+      /* IDEA "Revert Resolved": files resolved since the operation began get their conflict markers back. */
+      if (state.resolved) action(`还原已解决（${state.resolved}）`, 'revertResolved', busy);
       if (state.pending && state.operation) row.append(element('span', 'muted', '操作前的本地修改已贮藏'));
       container.append(row);
     }
@@ -236,6 +248,7 @@
 
   window.ideaKit = {
     vscode, app, kind, saved, persist, send, on, element, byId, ideaIcon, button, checkbox, caret, splitPath, fileIcon,
-    statusClass, pad, formatDate, fullName, showMenu, closeMenu, closeMenus: closeMenu, rendered: reportRendered, ready, renderOperations
+    statusClass, pad, formatDate, fullName, showMenu, closeMenu, closeMenus: closeMenu, rendered: reportRendered, ready, renderOperations,
+    mac, shortcut, revealLabel
   };
 })();

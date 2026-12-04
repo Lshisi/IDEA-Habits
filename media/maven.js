@@ -122,7 +122,7 @@
     line.dataset.id = node.id;
     if (node.pomPath) line.dataset.pomPath = node.pomPath;
     line.tabIndex = 0;
-    line.title = node.tooltip || node.label;
+    line.dataset.tip = node.tooltip || node.label;
     line.setAttribute('role', 'treeitem');
     line.setAttribute('aria-level', String(depth + 1));
     if (children.length) line.setAttribute('aria-expanded', String(open));

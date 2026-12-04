@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const { app, saved, persist, send, on, element, byId, button, checkbox, caret, fileIcon, statusClass, splitPath,
-    fullName, formatDate, ideaIcon, showMenu, ready, renderOperations } = window.ideaKit;
+    fullName, formatDate, ideaIcon, showMenu, ready, renderOperations, shortcut, revealLabel, mac } = window.ideaKit;
   /* IDEA-style commit tool window: changelist group → repository → file, one indent step per level.
    * Unversioned files form their own group, like IDEA's "Unversioned Files" changelist. */
   const changeGroups = () => [
@@ -31,8 +31,48 @@
   let showDirectories = saved.showDirectories !== false;
   let fileSort = saved.fileSort || 'name';
   let draftTimer;
+  /* IDEA "Amend commit": `target` describes the commit being replaced, `listDraft` is the changelist's message
+   * that returns when the mode is left. */
+  const amend = { target: '', listDraft: '' };
   const persistFolders = () => persist({ tab, collapsed: [...collapsed], collapsedGroups: [...collapsedGroups], expandedEntries: [...expandedEntries] });
   const sendViewState = () => send('tab', { tab, fileSort });
+
+  /* The one repository whose checked files amend its last commit; several repositories cannot share one. */
+  const amendRepo = () => {
+    const selected = new Set(state.selected);
+    const repos = state.repos.filter(repo => repo.changes.some(file => selected.has(file.id)));
+    return repos.length === 1 ? repos[0] : undefined;
+  };
+
+  /* The message of the commit being replaced fills the message area; the changelist's own message returns when
+   * the mode is left. The host is told both, so the draft it commits is the one on screen. */
+  function turnAmend(on) {
+    const message = byId('commit-message');
+    const box = byId('amend');
+    clearTimeout(draftTimer);
+    amend.target = '';
+    if (on) {
+      amend.listDraft = message.value;
+      send('draft', { value: message.value, listId: state.activeList });
+      send('amendMessage');
+    } else {
+      box.checked = false;
+      message.value = amend.listDraft;
+      state.draft = amend.listDraft;
+      send('draft', { value: amend.listDraft, listId: state.activeList });
+    }
+    updateCommitControls();
+  }
+
+  /* IDEA: selecting a changelist makes it the active one, and the message area shows its message. */
+  function activateList(id) {
+    if (id === 'unversioned' || id === state.activeList || state.busy) return;
+    const message = byId('commit-message');
+    if (byId('amend').checked) turnAmend(false);
+    clearTimeout(draftTimer);
+    send('draft', { value: message.value, listId: state.activeList });
+    send('changeListAction', { action: 'activate', listId: id });
+  }
 
   function buildCommit() {
     app.innerHTML = `<main class="commit-layout">
@@ -70,7 +110,8 @@
     });
     byId('submit').addEventListener('click', () => requestCommit(false));
     byId('submit-push').addEventListener('click', () => requestCommit(true));
-    byId('amend').addEventListener('change', updateCommitControls);
+    byId('amend').addEventListener('change', () => turnAmend(byId('amend').checked));
+    byId('amend-label').dataset.tipKey = mac ? '⌃⌥M' : 'Ctrl+Alt+M';
     renderToolbar();
     renderTab();
   }
@@ -96,23 +137,25 @@
     }
   }
 
-  /* The toolbar follows IDEA's Commit tool window, action by action. */
+  /* The toolbar follows IDEA's Commit tool window, action by action; `key` is the shortcut shown in the tooltip. */
   function renderToolbar() {
     const tools = byId('commit-toolbar');
     tools.replaceChildren();
-    const tool = (icon, title, run, extra = '') => {
+    const tool = (icon, title, run, extra = '', key = '') => {
       const node = button('', title, run, 'tool-button' + (extra ? ' ' + extra : ''));
       node.setAttribute('aria-label', title);
+      if (key) node.dataset.tipKey = key;
       node.append(tab === 'stash' || icon.startsWith('codicon:') ? element('span', `codicon codicon-${icon.replace('codicon:', '')}`) : ideaIcon(icon));
       return node;
     };
     if (tab === 'commit') {
-      tools.append(tool('refresh', '刷新（Refresh）', () => send('refresh')),
-        tool('rollback', '回滚…（Rollback）', () => send('rollback', { ids: actionIds() }), 'rollback-tool'),
+      const rollback = tool('rollback', '回滚…（Rollback）', () => send('rollback', { ids: actionIds() }), 'rollback-tool');
+      rollback.dataset.tipKey = mac ? '⌥⌘Z' : 'Ctrl+Alt+Z';
+      tools.append(tool('refresh', '刷新（Refresh）', () => send('refresh')), rollback,
         tool('shelve', '静默搁置（Shelve Silently）', () => send('shelveSilently', { ids: actionIds() }), 'needs-changes'),
         tool('codicon:cloud-download', '获取远端更新（Fetch）', () => send('projectGitAction', { action: 'fetch' }), 'git-action'),
-        tool('codicon:sync', '更新项目…', () => send('projectGitAction', { action: 'update' }), 'git-action'),
-        tool('codicon:cloud-upload', '推送…', () => send('projectGitAction', { action: 'push' }), 'git-action'),
+        tool('codicon:sync', '更新项目…', () => send('projectGitAction', { action: 'update' }), 'git-action', shortcut('T', 'T')),
+        tool('codicon:cloud-upload', '推送…', () => send('projectGitAction', { action: 'push' }), 'git-action', shortcut('⇧K', 'Shift+K')),
         tool('codicon:new-folder', '新建变更列表…', () => send('changeListAction', { action: 'new' }), 'git-action'));
     } else if (tab === 'shelf') {
       tools.append(tool('unshelve', '取消搁置…（Unshelve）', () => entryTool('shelf', 'unshelve'), 'needs-entry'));
@@ -236,8 +279,9 @@
     highlightChange(row, key, {}, true);
     const ids = actionIds();
     const all = state.repos.flatMap(repo => repo.changes).filter(file => ids.includes(file.id));
+    /* changeId is the file under the pointer even when several rows are highlighted; commands batch changeIds. */
     row.dataset.vscodeContext = JSON.stringify({ webviewSection: root || !key.startsWith('[') ? 'commitGroup' : 'commitFile',
-      preventDefaultContextMenuItems: true, changeId: ids[0], changeIds: ids, listId, changelistRoot: root && listId !== 'unversioned',
+      preventDefaultContextMenuItems: true, changeId: row.classList.contains('change-row') ? key : ids[0], changeIds: ids, listId, changelistRoot: root && listId !== 'unversioned',
       multiSelection: ids.length !== 1, commitGroupEmpty: !ids.length, commitBusy: state.busy,
       defaultChangelist: listId === state.defaultList,
       untracked: all.every(file => file.untracked), conflict: all.some(file => file.conflict), deleted: all.every(file => file.status === 'D') });
@@ -293,6 +337,13 @@
     row.addEventListener('contextmenu', () => {
       contextFor(row, key, listId, level === 1);
     });
+    if (className === 'changes-root' && listId !== 'unversioned') {
+      row.classList.toggle('active-list', listId === state.activeList);
+      row.addEventListener('click', () => activateList(listId));
+      row.addEventListener('keydown', event => {
+        if (event.key === 'Enter') { event.preventDefault(); activateList(listId); }
+      });
+    }
     return row;
   }
 
@@ -318,10 +369,14 @@
       const open = !collapsedGroups.has(group.key);
       const checkedCount = selectable.filter(file => selected.has(file.id)).length;
       const root = changeGroupRow('changes-root', group.key, 1, open, files, group.key);
+      const title = element('span', 'root-title', group.title);
+      if (group.key !== 'unversioned') {
+        title.dataset.tip = group.key === state.activeList ? '当前变更列表：提交说明属于它' : '点击设为当前变更列表，提交说明随之切换';
+      }
       root.append(caret(open, group.key, collapsedGroups, rerenderChanges),
         checkbox(selectable.length > 0 && checkedCount === selectable.length, checkedCount > 0 && (checkedCount < selectable.length || selectable.some(file => partial.has(file.id))),
           checked => send('select', { ids: selectable.map(file => file.id), checked }), state.busy || !selectable.length),
-        element('span', 'root-title', group.title),
+        title,
         element('span', 'muted', `${members.reduce((count, repo) => count + repo.changes.length, 0)} 个文件`));
       container.append(root);
       if (!open) continue;
@@ -341,7 +396,7 @@
           element('span', `repo-square color-${repo.index % 8}`), element('span', 'repo-name', repo.name),
           element('span', 'muted repo-count', `${repo.changes.length} 个文件`));
         const badge = element('span', 'branch-badge', repo.branch);
-        badge.title = repo.branch;
+        badge.dataset.tip = repo.branch;
         header.append(badge);
         container.append(header);
         if (!expanded) continue;
@@ -355,7 +410,7 @@
           row.tabIndex = 0;
           row.dataset.rowId = file.id;
           treeRows.set(file.id, { row, files: [file] });
-          row.title = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+          row.dataset.tip = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
           row.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commitFile', changeId: file.id, untracked: file.untracked, conflict: file.conflict, deleted: file.status === 'D' });
           const name = element('span', 'file-name ' + statusClass(file.status), pieces.name);
           row.append(checkbox(selected.has(file.id) && !partial.has(file.id), partial.has(file.id), checked => send('select', { ids: [file.id], checked }),
@@ -380,9 +435,18 @@
     }
     if (!displayed) {
       const empty = element('div', 'empty-state');
-      empty.append(element('span', `empty-mark codicon codicon-${state.discovering ? 'refresh' : 'check'}`),
-        element('strong', '', state.discovering ? '正在读取仓库' : '工作区没有本地改动'),
-        element('span', 'muted', '修改并保存文件后，会自动显示在这里'));
+      if (state.noRepository) {
+        /* IDEA "Create Git Repository": the native Source Control view with its own button is hidden by the layout. */
+        const actions = element('div', 'empty-actions');
+        actions.append(button('初始化仓库', '', () => send('initRepository'), 'primary'),
+          button('克隆…', '', () => send('projectGitAction', { action: 'clone' }), 'secondary'));
+        empty.append(element('span', 'empty-mark codicon codicon-repo'), element('strong', '', '当前工作区没有 Git 仓库'),
+          element('span', 'muted', '初始化仓库或克隆一个之后，改动会显示在这里'), actions);
+      } else {
+        empty.append(element('span', `empty-mark codicon codicon-${state.discovering ? 'refresh' : 'check'}`),
+          element('strong', '', state.discovering ? '正在读取仓库' : '工作区没有本地改动'),
+          element('span', 'muted', '修改并保存文件后，会自动显示在这里'));
+      }
       container.append(empty);
     }
     container.scrollTo(scrollLeft, scrollTop);
@@ -395,17 +459,16 @@
 
   function updateCommitControls() {
     updateToolbarState();
-    const selected = new Set(state.selected);
-    const repos = state.repos.filter(repo => repo.changes.some(file => selected.has(file.id)));
     const disabled = state.busy || !state.selected.length || !byId('commit-message').value.trim();
     byId('submit').disabled = disabled;
     byId('submit-push').disabled = disabled;
     byId('submit').textContent = state.busy ? '正在处理…' : '提交';
     byId('commit-message').readOnly = state.busy;
-    const amend = byId('amend');
-    amend.disabled = state.busy || repos.length !== 1;
-    if (repos.length !== 1) amend.checked = false;
-    byId('amend-label').title = repos.length !== 1 ? '修改上一次提交时，只选择一个仓库' : '替换所选仓库的上一条提交';
+    const amendBox = byId('amend');
+    const amendable = !!amendRepo();
+    if (amendBox.checked && !amendable) turnAmend(false);
+    amendBox.disabled = state.busy || !amendable;
+    byId('amend-label').dataset.tip = !amendable ? '修改上一次提交时，只选择一个仓库' : amendBox.checked && amend.target ? amend.target : '替换所选仓库的上一条提交';
     byId('commit-notice').textContent = state.notice;
   }
 
@@ -480,7 +543,7 @@
     row.setAttribute('aria-level', shelf ? '1' : '2');
     row.setAttribute('aria-expanded', String(open));
     const count = shelf && entry.large ? '大型补丁' : `${entry.files?.length ?? 0} 个文件`;
-    row.title = shelf ? `${entry.repoName} · ${entry.name} · ${fullName(entry.time / 1000)}` : entry.message;
+    row.dataset.tip = shelf ? `${entry.repoName} · ${entry.name} · ${fullName(entry.time / 1000)}` : entry.message;
     row.append(caret(open, entry.id, expandedEntries, () => { persistFolders(); renderEntries(type); }));
     if (!shelf) row.append(element('span', 'codicon entry-icon codicon-git-stash'));
     const when = Date.now() - entry.time < 60000 ? '刚刚' : formatDate(entry.time / 1000);
@@ -532,14 +595,14 @@
         const pieces = splitPath(file.path);
         node.append(fileIcon(file.path), element('span', 'file-name ' + statusClass(file.status), pieces.name));
         if (showDirectories) node.append(element('span', 'file-directory', pieces.directory));
-        if (entry.id === selectedEntry && file.id === shelfFileId) node.classList.add('active-row');
         node.addEventListener('dblclick', openFile);
         node.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); openFile(); } });
-        node.addEventListener('contextmenu', event => {
-          event.preventDefault(); event.stopPropagation(); selectFile(); showEntryMenu(type, entry, event, file);
-        });
       } else node.append(element('span', 'status-letter ' + statusClass(file.status), file.status), fileIcon(file.path),
         element('span', 'history-file-path', file.path));
+      if (entry.id === selectedEntry && file.id === shelfFileId) node.classList.add('active-row');
+      node.addEventListener('contextmenu', event => {
+        event.preventDefault(); event.stopPropagation(); selectFile(); showEntryMenu(type, entry, event, file);
+      });
       list.append(node);
     }
     wrap.append(list);
@@ -554,12 +617,25 @@
 
   function showEntryMenu(type, entry, event, file) {
     const act = action => () => send(`${type}Action`, { action, id: entry.id, fileId: file?.id });
+    /* IDEA's changes-browser menu for one file of a shelved change list or a stash. */
+    const fileItems = [
+      { label: '显示差异', run: act('openFile') },
+      { label: revealLabel, run: act('reveal') },
+      { label: '复制路径', run: () => send('copyText', { text: file.path }) },
+      '-'
+    ];
     const items = type === 'shelf' ? [
+      ...(file ? fileItems : []),
       { label: '取消搁置…', run: act('unshelve') },
       { label: '恢复搁置列表', disabled: !entry.recycled, run: act('restore') },
-      { label: '显示差异', disabled: !entry.files.length, run: act('openFile') },
-      { label: '在新标签页中显示差异', disabled: !entry.files.length, run: act('diffNewTab') },
-      { label: '与本地文件比较', disabled: !entry.files.length, run: act('compareLocal') },
+      ...(!file ? [
+        { label: '显示差异', disabled: !entry.files.length, run: act('openFile') },
+        { label: '在新标签页中显示差异', disabled: !entry.files.length, run: act('diffNewTab') },
+        { label: '与本地文件比较', disabled: !entry.files.length, run: act('compareLocal') }
+      ] : [
+        { label: '在新标签页中显示差异', run: act('diffNewTab') },
+        { label: '与本地文件比较', run: act('compareLocal') }
+      ]),
       { label: '创建补丁…', run: act('exportPatch') },
       { label: '作为补丁复制到剪贴板', run: act('copyPatch') },
       { label: '导入补丁…', run: act('importPatch') },
@@ -568,6 +644,7 @@
       ...(!file && !entry.recycled ? [{ label: '取消搁置并删除列表…', run: act('unshelveDelete') }] : []),
       { label: entry.recycled ? '彻底删除搁置列表…' : '删除搁置列表…', danger: true, run: act(entry.recycled ? 'purge' : 'delete') }
     ] : [
+      ...(file ? fileItems : []),
       { label: '应用…', run: act('apply') },
       { label: '应用并删除', run: act('pop') },
       '-',
@@ -579,15 +656,34 @@
   on('commitViewOption', message => viewOptions().find(item => item.id === message.option)?.run());
   on('changes', message => {
     const changedList = state.activeList !== message.activeList;
+    const amendBox = byId('amend');
+    /* The host clears the draft once a commit went through: amend mode ends with it, as in IDEA. */
+    if (amendBox.checked && !message.draft && !changedList && byId('commit-message').value) { amendBox.checked = false; amend.listDraft = ''; }
     state = message;
     const textarea = byId('commit-message');
-    if (textarea.value !== message.draft && (changedList || document.activeElement !== textarea || !message.draft)) textarea.value = message.draft;
+    /* While amending, the message area holds the commit's message, which the host keeps as the draft. */
+    if (!amendBox.checked && textarea.value !== message.draft && (changedList || document.activeElement !== textarea || !message.draft)) textarea.value = message.draft;
     renderOperations(byId('commit-operations'), state.operations, state.busy);
     const recent = byId('recent-messages');
     recent.replaceChildren(new Option('最近的说明…', ''));
     state.recent.forEach((text, index) => recent.add(new Option(text.split('\n')[0], String(index))));
     if (tab === 'commit') renderChanges();
     else updateCommitControls();
+  });
+  on('amendMessage', message => {
+    if (!byId('amend').checked) return;
+    const area = byId('commit-message');
+    area.value = message.message;
+    state.draft = message.message;
+    send('draft', { value: message.message, listId: state.activeList });
+    amend.target = message.hash ? `替换 ${message.hash.slice(0, 7)} “${message.subject}”` : '仓库的第一个提交';
+    byId('amend-label').dataset.tip = amend.target;
+  });
+  /* ⌥⌃M: the checkbox of the single repository with checked files. */
+  on('toggleAmend', () => {
+    const box = byId('amend');
+    if (box.checked) turnAmend(false);
+    else if (!box.disabled && amendRepo()) { box.checked = true; turnAmend(true); }
   });
   on('shelf', message => {
     shelves = { repos: message.repos, showRecycled: shelves.showRecycled };

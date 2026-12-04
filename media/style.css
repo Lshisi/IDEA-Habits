@@ -15,7 +15,8 @@ body { margin: 0; padding: 0; color: var(--fg); background: var(--bg); font: var
 html, body, #app { height: 100%; overflow: hidden; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: 1px solid transparent; }
-button:disabled { opacity: .45; cursor: default; }
+/* Greyed-out buttons keep their tooltip (tooltip.js), so they are marked with aria-disabled, not `disabled`. */
+button:disabled, button[aria-disabled="true"] { opacity: .45; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 1px solid var(--vscode-focusBorder, #548af7); outline-offset: -1px; }
 input, select, textarea { background: var(--vscode-input-background, #202124); border: 1px solid var(--vscode-input-border, #3a3d42); border-radius: 4px; }
 input::placeholder, textarea::placeholder { color: var(--vscode-input-placeholderForeground, #74777c); }
@@ -43,7 +44,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .idea-icon[class*="ij-"] { b
 .ij-java { --ij-light: url('git-icons/class.svg'); --ij-dark: url('git-icons/class_dark.svg'); }
 .ij-down { --ij-light: url('git-icons/chevronDown.svg'); --ij-dark: url('git-icons/chevronDown_dark.svg'); }
 .ij-right { --ij-light: url('git-icons/chevronRight.svg'); --ij-dark: url('git-icons/chevronRight_dark.svg'); }
-.tool-button:hover:not(:disabled), .disclosure:hover { background: var(--hover); }
+.tool-button:hover:not(:disabled, [aria-disabled="true"]), .disclosure:hover { background: var(--hover); }
 .tool-button.checked { color: var(--vscode-textLink-foreground, #548af7); }
 .toolbar { display: flex; align-items: center; gap: 3px; padding: 4px 8px; min-height: 30px; }
 .toolbar-hint { color: var(--muted); margin-left: auto; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -101,7 +102,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .idea-icon[class*="ij-"] { b
 /* Popup context menu (IDEA action menus), with submenus opened to the right of their row */
 .context-menu { position: fixed; z-index: 20; min-width: min(230px, calc(100vw - 8px)); max-width: min(440px, calc(100vw - 8px)); max-height: calc(100vh - 8px); overflow: auto; overscroll-behavior: contain; padding: 4px 0; background: var(--vscode-menu-background, #25272b); border: 1px solid var(--vscode-menu-border, #45494e); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .45); }
 .menu-item { display: flex; align-items: center; gap: 14px; width: 100%; padding: 5px 14px; background: transparent; border-radius: 0; text-align: left; font-size: 12.5px; white-space: nowrap; }
-.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--vscode-menu-selectionBackground, #37373d); }
+.menu-item:hover:not([aria-disabled="true"]), .menu-item:focus-visible { background: var(--vscode-menu-selectionBackground, #37373d); }
 .menu-item.danger { color: var(--vscode-errorForeground, #ed8796); }
 .menu-entry { display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .menu-label { overflow: hidden; text-overflow: ellipsis; }
@@ -109,6 +110,10 @@ body:is(.vscode-light, .vscode-high-contrast-light) .idea-icon[class*="ij-"] { b
 .menu-hint { color: var(--muted); font-size: 11px; }
 .submenu-mark { font-size: 14px; color: var(--muted); }
 .menu-separator { height: 1px; margin: 4px 10px; background: var(--vscode-menu-separatorBackground, #45494e); }
+/* IDEA tooltip: the action name, then its shortcut as a key chip. Above the popup menus, which have tooltips too. */
+.idea-tooltip { position: fixed; z-index: 30; display: flex; align-items: center; gap: 8px; max-width: min(440px, calc(100vw - 8px)); padding: 4px 8px; border-radius: 4px; border: 1px solid var(--vscode-editorHoverWidget-border, var(--line)); background: var(--vscode-editorHoverWidget-background, #252629); color: var(--vscode-editorHoverWidget-foreground, var(--fg)); box-shadow: var(--vscode-editorHoverWidget-shadow, 0 2px 8px rgba(0, 0, 0, .3)); font-size: 12px; line-height: 18px; pointer-events: none; }
+.tip-text { white-space: pre-line; overflow-wrap: anywhere; }
+.tip-key { flex: none; padding: 0 5px; border-radius: 3px; border: 1px solid var(--vscode-editorHoverWidget-border, var(--line)); background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, .14)); font: 11px/16px var(--vscode-editor-font-family, ui-monospace, monospace); }
 .git-operations[hidden] { display: none; }
 .git-operations { flex: 0 0 auto; max-height: 30%; overflow: auto; border-bottom: 1px solid var(--line); }
 .git-operation { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 9px; font-size: 11px; }

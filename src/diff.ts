@@ -157,6 +157,7 @@ class DiffPanel {
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${origin} 'nonce-${nonce}'; font-src ${origin}; script-src ${origin}; img-src ${origin};">
       <link rel="stylesheet" href="${asset(media, 'style.css')}"><link rel="stylesheet" href="${asset(media, 'codicon.css')}">
       <link rel="stylesheet" href="${asset(media, 'diff.css')}"></head><body><main id="app" data-nonce="${nonce}"></main>
+      <script src="${asset(media, 'tooltip.js')}"></script>
       <script src="${asset(dist, 'diffView.js')}"></script></body></html>`;
   }
 

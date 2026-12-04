@@ -31,7 +31,10 @@ body[data-view="commit"] { --bg: var(--vscode-sideBar-background, #191a1c); --tr
 .shelf-entry .entry-file.active-row { background: var(--selection); }
 .shelf-entry .file-directory { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .changes-root { display: flex; align-items: center; gap: 6px; padding: 0 12px 0 var(--tree-inset); min-height: 20px; }
-.root-title { font-weight: 600; }
+/* IDEA shows the active changelist in bold; clicking another one makes it the active list. */
+.root-title { font-weight: 400; }
+.changes-root.active-list .root-title { font-weight: 600; }
+.empty-actions { display: flex; gap: 8px; }
 .branch-badge { padding: 0 6px; border-radius: 3px; font-size: 11px; background: rgba(128, 128, 128, .18); color: var(--muted); }
 .change-row { display: flex; align-items: center; gap: 6px; min-height: 20px; padding: 0 10px 0 calc(var(--tree-inset) + 2 * var(--tree-indent) + 22px); cursor: pointer; }
 .change-row:hover { background: var(--hover); }
@@ -50,7 +53,7 @@ body[data-view="commit"] { --bg: var(--vscode-sideBar-background, #191a1c); --tr
 .commit-buttons { display: flex; align-items: center; gap: 7px; }
 .primary, .secondary { border-radius: 4px; min-height: 29px; padding: 4px 12px; white-space: nowrap; }
 .primary { background: var(--blue); color: var(--vscode-button-foreground, #fff); border-color: var(--vscode-button-border, transparent); }
-.primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground, #467ff2); }
+.primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--vscode-button-hoverBackground, #467ff2); }
 .secondary { background: var(--vscode-button-secondaryBackground, #2d3035); color: var(--vscode-button-secondaryForeground, var(--fg)); border-color: var(--line); }
-.secondary:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, #383c42); }
+.secondary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--vscode-button-secondaryHoverBackground, #383c42); }
 @media (max-width: 300px) { body[data-view="commit"] { --tree-indent: 16px; } .commit-options { flex-wrap: wrap; } .commit-options select { max-width: 100%; } .commit-buttons { gap: 4px; } .primary, .secondary { padding: 4px 8px; } }

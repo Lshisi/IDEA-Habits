@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { GitClient, errorText } from './git';
 import { GitOperations } from './gitOperations';
-import { BranchPushTarget, HistoryDetail, PushPlan, PushRequest } from './types';
+import { BranchPushTarget, FORCE_WITH_LEASE, HistoryDetail, PushPlan, PushRequest } from './types';
 import { Comparison, emptyUri } from './diff';
 import { attachWebview } from './webview';
 
@@ -48,7 +48,9 @@ export class PushView implements vscode.Disposable {
 
   private post(): void {
     this.publishedBusy = this.busy || this.operations.busy;
-    void this.panel?.webview.postMessage({ type: 'pushState', plans: this.plans, busy: this.publishedBusy });
+    /* "Force push" is offered only where VS Code allows it at all (git.allowForcePush). */
+    void this.panel?.webview.postMessage({ type: 'pushState', plans: this.plans, busy: this.publishedBusy,
+      force: vscode.workspace.getConfiguration('git').get<boolean>('allowForcePush', true) });
   }
 
   updateState(): void { if (this.publishedBusy !== (this.busy || this.operations.busy)) this.post(); }
@@ -77,14 +79,18 @@ export class PushView implements vscode.Disposable {
     } finally { this.busy = false; this.post(); }
   }
 
-  private async push(mode?: 'merge' | 'rebase', onlyId?: string): Promise<void> {
+  /* tags: the repositories whose every tag is pushed along (IDEA "Push tags"). force: `--force-with-lease`,
+   * which fails when the remote moved since the last fetch. */
+  private async push(mode?: 'merge' | 'rebase', onlyId?: string, tags: string[] = [], force = false): Promise<void> {
     if (this.busy || this.operations.busy) return;
     const plans = this.plans.filter(plan => plan.selected && !plan.done && (!onlyId || plan.repoId === onlyId));
     if (!plans.length) throw new Error('请选择要推送的仓库。');
-    const details = plans.map(plan => `${plan.repoName}：${plan.branch.name} → ${plan.target.remote}/${plan.target.destination.slice(11)}`);
-    const choice = await vscode.window.showWarningMessage(mode ? '更新当前分支并重试推送？' : '推送这些分支？',
-      { modal: true, detail: details.join('\n') }, mode ? '更新并重试' : '推送');
-    if (!choice) return;
+    const details = plans.map(plan => `${plan.repoName}：${plan.branch.name} → ${plan.target.remote}/${plan.target.destination.slice(11)}` +
+      (tags.includes(plan.repoId) ? '（含全部标签）' : ''));
+    const button = force ? '强制推送' : mode ? '更新并重试' : '推送';
+    const choice = await vscode.window.showWarningMessage(force ? '强制推送这些分支？' : mode ? '更新当前分支并重试推送？' : '推送这些分支？',
+      { modal: true, detail: details.join('\n') + (force ? '\n远端分支将被本地分支覆盖，远端已有的提交会丢失；仅当远端仍是上次获取时的提交时才会成功。' : '') }, button);
+    if (choice !== button) return;
     this.busy = true; this.post();
     try {
       await this.operations.run('推送提交', plans.map(plan => this.request(plan.repoId).repo), async progress => {
@@ -100,7 +106,8 @@ export class PushView implements vscode.Disposable {
               const ref = `refs/remotes/${plan.target.remote}/${plan.target.destination.slice(11)}`;
               await this.operations.updateOne(repo, mode, true, ref);
             }
-            await repo.push(plan.target.remote, `${plan.branch.ref}:${plan.target.destination}`, plan.target.setUpstream);
+            await repo.push(plan.target.remote, `${plan.branch.ref}:${plan.target.destination}`, plan.target.setUpstream, force ? FORCE_WITH_LEASE : undefined);
+            if (tags.includes(plan.repoId)) await repo.push(plan.target.remote, 'refs/tags/*:refs/tags/*');
             plan.done = true;
           } catch (error) {
             plan.error = errorText(error);
@@ -116,9 +123,13 @@ export class PushView implements vscode.Disposable {
     else void vscode.window.showErrorMessage('部分分支未能推送，请查看推送窗口中的逐仓库结果。');
   }
 
+  private tagsOf(data: Record<string, unknown>): string[] {
+    return Array.isArray(data.tags) ? data.tags.filter((id): id is string => typeof id === 'string') : [];
+  }
+
   private async receive(data: Record<string, unknown>): Promise<void> {
     if (data.type === 'ready') { this.post(); return; }
-    if (data.type === 'push') { await this.push(); return; }
+    if (data.type === 'push') { await this.push(undefined, undefined, this.tagsOf(data)); return; }
     if (this.busy || this.operations.busy) return;
     if (data.type === 'refresh') {
       this.plans.forEach(plan => { plan.error = undefined; plan.rejected = false; });
@@ -129,6 +140,7 @@ export class PushView implements vscode.Disposable {
     if (!plan) return;
     if (data.type === 'pushSelect') { plan.selected = data.selected === true; return; }
     if (data.type === 'retry' && (data.mode === 'merge' || data.mode === 'rebase')) { await this.push(data.mode, plan.repoId); return; }
+    if (data.type === 'forcePush') { await this.push(undefined, plan.repoId, this.tagsOf(data), true); return; }
     if (data.type === 'pushTarget') {
       if (plan.done || typeof data.remote !== 'string' || !plan.remotes.includes(data.remote) || typeof data.branch !== 'string') return;
       const branch = data.branch.trim();

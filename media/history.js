@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const { app, saved, persist, send, on, element, byId, button, splitPath, formatDate, fullName,
-    ideaIcon, showMenu, ready, renderOperations } = window.ideaKit;
+    ideaIcon, showMenu, ready, renderOperations, shortcut, revealLabel } = window.ideaKit;
   const ALL_BRANCHES = '*';
   const GROUP_LABELS = [['local', '本地'], ['remote', '远程'], ['tag', '标签']];
   const closedFolders = new Set(saved.closedFolders || []);
@@ -10,12 +10,14 @@
   const COLUMNS_DEFAULT = { tree: null, detail: null };
   let columns = { ...COLUMNS_DEFAULT, ...(saved.columns || {}) };
   let columnsChosen = false;
-  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], authors: [], operations: [], busy: false, operationBusy: false };
+  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], recent: {}, noRepository: false, authors: [], operations: [], busy: false, operationBusy: false };
   let compare = null;
   let activeCommit = '';
   let detail = null;
   let selectedFile = '';
   let moreRequested = false;
+  /* The commit a parent navigation wants in view: the log keeps loading pages until it is there. */
+  let pendingFocus = '';
   let selectedRef = '';
   let logCommits = [];
   let logGraphs = [];
@@ -72,24 +74,25 @@
           <label class="search-box branch-search"><span class="codicon codicon-search search-mark"></span><input id="branch-filter" placeholder="分支或标签" aria-label="筛选分支或标签" spellcheck="false"></label>
           <div id="branch-tree" class="branch-tree"></div>
         </aside>
-        <div class="col-resizer" data-edge="tree" title="拖动调整分支树宽度"></div>
+        <div class="col-resizer" data-edge="tree" data-tip="拖动调整分支树宽度"></div>
         <section class="log-section">
       <header class="history-toolbar">
-        <label class="search-box" title="按提交说明、哈希、作者或分支名筛选"><span class="codicon codicon-search search-mark"></span><input id="log-search" placeholder="文本或哈希" aria-label="筛选提交" spellcheck="false"></label>
-        <button id="case-toggle" class="tool-button case-toggle" title="区分大小写" aria-pressed="false">Cc</button>
-        <button id="branch-chip" class="chip" title="当前分支筛选；点右侧 × 回到 HEAD"></button>
-        <button id="file-chip" class="chip file-chip" title="只显示这个文件的提交；点右侧 × 回到全部文件" hidden></button>
-        <label class="flat-select" id="author-select" title="按作者筛选"><select id="author-filter" aria-label="按作者筛选"></select></label>
-        <label class="flat-select" id="date-select" title="按日期筛选"><select id="date-filter" aria-label="按日期筛选">
+        <label class="search-box" data-tip="按提交说明、哈希、作者或分支名筛选"><span class="codicon codicon-search search-mark"></span><input id="log-search" placeholder="文本或哈希" aria-label="筛选提交" spellcheck="false"></label>
+        <button id="case-toggle" class="tool-button case-toggle" data-tip="区分大小写" aria-pressed="false">Cc</button>
+        <button id="branch-chip" class="chip" data-tip="当前分支筛选；点右侧 × 回到 HEAD"></button>
+        <button id="file-chip" class="chip file-chip" data-tip="只显示这个文件的提交；点右侧 × 回到全部文件" hidden></button>
+        <label class="flat-select" id="author-select" data-tip="按作者筛选"><select id="author-filter" aria-label="按作者筛选"></select></label>
+        <label class="flat-select" id="date-select" data-tip="按日期筛选"><select id="date-filter" aria-label="按日期筛选">
           <option value="all">日期: 全部</option><option value="today">日期: 今天</option>
           <option value="7d">日期: 最近 7 天</option><option value="30d">日期: 最近 30 天</option>
         </select></label>
-        <label class="flat-select" id="repository-select" title="只看某个仓库"><select id="repository-filter" aria-label="选择仓库"></select></label>
+        <label class="flat-select" id="repository-select" data-tip="只看某个仓库"><select id="repository-filter" aria-label="选择仓库"></select></label>
         <span class="toolbar-spacer"></span>
         <span id="log-count" class="muted"></span>
-        <button id="log-fetch" class="tool-button" title="获取远端更新（Fetch）" aria-label="获取远端更新"><span class="codicon codicon-cloud-download"></span></button>
-        <button id="log-push" class="tool-button" title="推送…" aria-label="推送"><span class="codicon codicon-cloud-upload"></span></button>
-        <button id="log-refresh" class="tool-button" title="刷新日志" aria-label="刷新日志"><span class="idea-icon ij-refresh"></span></button>
+        <button id="log-goto" class="tool-button" data-tip="转到哈希/分支/标签" data-tip-key="${shortcut('F', 'F')}" aria-label="转到哈希/分支/标签"><span class="codicon codicon-search"></span></button>
+        <button id="log-fetch" class="tool-button" data-tip="获取远端更新（Fetch）" aria-label="获取远端更新"><span class="codicon codicon-cloud-download"></span></button>
+        <button id="log-push" class="tool-button" data-tip="推送…" data-tip-key="${shortcut('⇧K', 'Shift+K')}" aria-label="推送"><span class="codicon codicon-cloud-upload"></span></button>
+        <button id="log-refresh" class="tool-button" data-tip="刷新日志" aria-label="刷新日志"><span class="idea-icon ij-refresh"></span></button>
       </header>
           <div class="log-table-scroll" id="log-scroll">
             <div class="log-table-frame">
@@ -100,11 +103,13 @@
             <button id="log-more" class="log-more" hidden>加载更多提交</button>
           </div>
         </section>
-        <div class="col-resizer" data-edge="detail" title="拖动调整改动列表宽度"></div>
+        <div class="col-resizer" data-edge="detail" data-tip="拖动调整改动列表宽度"></div>
         <aside class="commit-detail" id="commit-detail"></aside>
       </div>
       <div class="history-status" id="history-status" role="status"></div>
     </main>`;
+    /* Greyed-out fetch, push and refresh still explain themselves (tooltip.js). */
+    for (const id of ['log-goto', 'log-fetch', 'log-push', 'log-refresh']) window.ideaTip.actionable(byId(id));
     byId('case-toggle').addEventListener('click', event => {
       matchCase = !matchCase;
       event.currentTarget.classList.toggle('checked', matchCase);
@@ -112,20 +117,21 @@
       requestFilter();
     });
     byId('branch-filter').addEventListener('input', event => { branchQuery = event.target.value.trim(); renderTree(); });
-    byId('repository-filter').addEventListener('change', event => send('historyScope', { repoId: event.target.value, ref: history.ref }));
+    byId('repository-filter').addEventListener('change', event => { pendingFocus = ''; send('historyScope', { repoId: event.target.value, ref: history.ref }); });
     byId('author-filter').addEventListener('change', event => { author = event.target.value; requestFilter(); });
     byId('date-filter').addEventListener('change', event => { dateRange = event.target.value; requestFilter(); });
     byId('log-search').addEventListener('input', () => { clearTimeout(filterTimer); filterTimer = setTimeout(requestFilter, 220); });
+    byId('log-goto').addEventListener('click', () => send('goToRef'));
     byId('log-fetch').addEventListener('click', () => send('projectGitAction', { action: 'fetch' }));
     byId('log-push').addEventListener('click', () => send('projectGitAction', { action: 'push' }));
     byId('log-refresh').addEventListener('click', () => send('refresh'));
     byId('log-more').addEventListener('click', loadMore);
     byId('branch-chip').addEventListener('click', event => {
-      if (event.target.closest('.chip-close')) send('historyScope', { repoId: history.repoId, ref: '' });
+      if (event.target.closest('.chip-close')) { pendingFocus = ''; send('historyScope', { repoId: history.repoId, ref: '' }); }
       else send('pickBranch');
     });
     /* IDEA "Show History" for one file: the chip names the file, × lifts the filter. */
-    byId('file-chip').addEventListener('click', () => send('historyScope', { repoId: history.repoId, ref: history.ref, path: '' }));
+    byId('file-chip').addEventListener('click', () => { pendingFocus = ''; send('historyScope', { repoId: history.repoId, ref: history.ref, path: '' }); });
     byId('log-scroll').addEventListener('scroll', event => {
       const node = event.target;
       if (!scrollFrame) scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; paintRows(); });
@@ -177,7 +183,7 @@
     tool('star-full', '仅显示收藏的分支', () => {
       favoritesOnly = !favoritesOnly;
       byId('favorite-toggle').classList.toggle('checked', favoritesOnly);
-      byId('favorite-toggle').title = favoritesOnly ? '显示所有分支' : '仅显示收藏的分支';
+      byId('favorite-toggle').dataset.tip = favoritesOnly ? '显示所有分支' : '仅显示收藏的分支';
       renderTree();
     }, 'favorite-toggle').id = 'favorite-toggle';
     tool('search', '搜索分支或标签', () => byId('branch-filter').focus());
@@ -196,6 +202,8 @@
     };
     for (const [kind, label] of GROUP_LABELS) {
       walk(folderTree(aggregateBranches(kind)), kind);
+    }
+    for (const label of ['最近', ...GROUP_LABELS.map(([, label]) => label)]) {
       if (collapse) { closedFolders.add(label); openedGroups.delete(label); }
       else { closedFolders.delete(label); openedGroups.add(label); }
     }
@@ -205,7 +213,8 @@
 
   function scopeTitle() {
     if (history.ref === ALL_BRANCHES) return '所有分支';
-    if (history.ref) return history.ref.replace(/^refs\/(heads|remotes|tags)\//, '');
+    /* A commit hash is a scope too: the log then continues from that commit. */
+    if (history.ref) return /^[0-9a-f]{7,64}$/.test(history.ref) ? history.ref.slice(0, 8) : history.ref.replace(/^refs\/(heads|remotes|tags)\//, '');
     if (history.repoId) return history.repos.find(repo => repo.id === history.repoId)?.branch || 'HEAD';
     const names = [...new Set(history.repos.map(repo => repo.branch))];
     if (!history.repoId && history.repos.length > 1 && names.length > 1) return 'HEAD';
@@ -311,7 +320,9 @@
     if (leaf.kind === 'local') {
       items.push('-', { label: '更新', run: act('update'), disabled: !leaf.tracking.some(branch => branch.upstream),
         title: '从上游快进选中的本地分支' }, { label: '推送…', run: act('push') }, '-',
-        { label: '重命名…', hint: 'F2', run: act('rename') });
+        { label: '重命名…', hint: 'F2', run: act('rename') },
+        { label: '设置上游…', title: '选择要跟踪的远程分支', run: act('setUpstream') },
+        { label: '取消上游', disabled: !leaf.tracking.some(branch => branch.upstream), run: act('unsetUpstream') });
     }
     items.push({ label: isFavorite(leaf) ? '从收藏移除' : '添加到收藏', run: () => send('toggleFavorite', { ref: leaf.ref }) });
     items.push({ label: '与工作区比较', run: act('workingTree') });
@@ -338,7 +349,7 @@
   function bindBranch(node, ref) {
     node.dataset.ref = ref;
     const activate = () => {
-      if (ref !== history.ref || history.path) send('historyScope', { repoId: history.repoId, ref });
+      if (ref !== history.ref || history.path) { pendingFocus = ''; send('historyScope', { repoId: history.repoId, ref }); }
     };
     node.addEventListener('dblclick', activate);
     node.addEventListener('keydown', event => {
@@ -383,15 +394,16 @@
     if (!history.repoId && leaf.repos.length < history.repos.length) node.append(element('span', 'branch-repos', `(${leaf.repos.join(', ')})`));
     if (leaf.currentRepos.length) {
       node.classList.add('current');
-      node.title += `\n当前检出：${leaf.currentRepos.join('、')}`;
+      node.dataset.tip += `\n当前检出：${leaf.currentRepos.join('、')}`;
     }
-    if (isFavorite(leaf)) node.title += '\n已收藏';
+    if (isFavorite(leaf)) node.dataset.tip += '\n已收藏';
+    if (leaf.recent) node.dataset.tip += '\n最近检出';
     for (const { repoName, upstream } of leaf.tracking) {
-      if (!upstream) { node.title += `\n${repoName} · 未配置上游`; continue; }
+      if (!upstream) { node.dataset.tip += `\n${repoName} · 未配置上游`; continue; }
       const ref = upstream.ref.replace(/^refs\/(remotes|heads)\//, '');
       const counts = [upstream.behind && `待拉取 ${upstream.behind}`, upstream.ahead && `待推送 ${upstream.ahead}`].filter(Boolean);
       const status = upstream.gone ? '上游已删除' : counts.join('、') || '已同步';
-      node.title += `\n${repoName} · ${ref} · ${status}`;
+      node.dataset.tip += `\n${repoName} · ${ref} · ${status}`;
     }
     if (leaf.behind || leaf.ahead) {
       const badges = element('span', 'branch-tracking');
@@ -412,12 +424,27 @@
     renderLog();
   }
 
+  /* IDEA's "Recent" group: the branches checked out last in the repositories in scope, newest first. */
+  function recentLeaves() {
+    const locals = new Map(aggregateBranches('local').map(entry => [entry.ref, entry]));
+    const repos = new Set(history.repos.map(repo => repo.id));
+    const leaves = [];
+    for (const [repoId, names] of Object.entries(history.recent || {})) {
+      if (!repos.has(repoId)) continue;
+      for (const name of names) {
+        const entry = locals.get(`refs/heads/${name}`);
+        if (entry && !leaves.includes(entry)) leaves.push({ ...entry, label: name.slice(name.lastIndexOf('/') + 1), recent: true });
+      }
+    }
+    return leaves;
+  }
+
   function renderTree(rebuild = true) {
     const chip = byId('branch-chip');
     chip.replaceChildren(element('span', 'chip-label', `分支: ${scopeTitle()}`), element('span', 'codicon codicon-close chip-close'));
     const fileChip = byId('file-chip');
     fileChip.hidden = !history.path;
-    fileChip.title = history.path || '';
+    fileChip.dataset.tip = history.path ? `跟随改名的文件历史，点 × 回到全部文件\n${history.path}` : '';
     if (history.path) fileChip.replaceChildren(element('span', 'chip-label', `文件: ${splitPath(history.path).name}`),
       element('span', 'codicon codicon-close chip-close'));
     const repoSelect = byId('repository-filter');
@@ -441,6 +468,13 @@
     head.append(element('span', 'branch-label', 'HEAD（当前分支）'));
     bindBranch(head, '');
     if (!branchQuery && !favoritesOnly) tree.append(head);
+    const recent = branchQuery || favoritesOnly ? [] : recentLeaves();
+    if (recent.length) {
+      tree.append(branchGroup('最近', '最近', !closedFolders.has('最近'), inner => {
+        inner.style.setProperty('--depth', '1');
+        for (const leaf of recent) renderLeaf(leaf, inner);
+      }, true));
+    }
     for (const [kind, label] of GROUP_LABELS) {
       const entries = aggregateBranches(kind);
       if (!entries.length) continue;
@@ -458,7 +492,7 @@
     logGraphs = window.ideaLogGraph.layout(history.commits, commits).rows;
     visibleRange = [];
     if (!compare && !commits.some(commit => commit.key === activeCommit)) selectCommit(commits[0]?.key || '');
-    byId('log-empty').textContent = history.busy ? '正在读取提交历史…' : commits.length ? '' :
+    byId('log-empty').textContent = history.busy ? '正在读取提交历史…' : commits.length ? '' : history.noRepository ? '当前工作区没有 Git 仓库' :
       query || author || dateRange !== 'all' ? '没有匹配的提交' : '当前范围没有提交';
     byId('log-empty').hidden = !!commits.length;
     byId('log-count').textContent = `${commits.length} 条${history.busy ? ' · 读取中…' : ''}`;
@@ -469,6 +503,43 @@
 
   function paintGraph(first) {
     window.ideaLogGraph.draw(byId('log-graph'), logGraphs, first, byId('log-rows').querySelectorAll('.commit-subject'));
+  }
+
+  function focusRow(key) {
+    const index = logCommits.findIndex(item => item.key === key);
+    if (index < 0) return;
+    const scroll = byId('log-scroll');
+    scroll.scrollTop = Math.max(0, index * 22 - scroll.clientHeight / 3);
+    selectCommit(key);
+    paintRows();
+    /* The rows are rebuilt only when the visible range moved; the selection is painted either way. */
+    const rows = byId('log-rows');
+    const row = rows.querySelector(`[data-index="${index}"]`);
+    for (const old of rows.children) old.classList.toggle('selected-commit', old === row);
+    row?.focus({ preventScroll: true });
+  }
+
+  /* IDEA has the whole history loaded, so → (the parent row) and ← (the child row) only move the selection.
+   * Here the log keeps loading pages until the wanted commit is in view. */
+  function goToParent(commit) {
+    if (!commit.parents.length) return;
+    pendingFocus = JSON.stringify([commit.repoId, commit.parents[0]]);
+    revealPending();
+  }
+
+  function goToChild(commit) {
+    const child = logCommits.find(item => item.repoId === commit.repoId && item.parents.includes(commit.hash));
+    if (child) focusRow(child.key);
+  }
+
+  function revealPending() {
+    if (!pendingFocus) return;
+    if (logCommits.some(item => item.key === pendingFocus)) {
+      const key = pendingFocus;
+      pendingFocus = '';
+      focusRow(key);
+    } else if (history.hasMore) loadMore();
+    else pendingFocus = '';
   }
 
   function paintRows(resized = false) {
@@ -498,7 +569,8 @@
       const row = element('tr', activeCommit === commit.key ? 'selected-commit' : '');
       if (commit.merge) row.classList.add('merge-commit');
       row.tabIndex = 0;
-      row.title = `${commit.repoName}\n${commit.author} · ${fullName(commit.time)}\n${commit.hash}`;
+      /* IDEA's commit tooltip: the message with its body, then the author, the date and the hash. */
+      row.dataset.tip = `${commit.message}${commit.description ? `\n\n${commit.description}` : ''}\n\n${commit.author} · ${fullName(commit.time)}\n${commit.hash.slice(0, 8)}`;
       const messageCell = element('td', 'commit-subject');
       const subjectRow = element('div', 'subject-row');
       subjectRow.style.setProperty('--graph-width', `${logGraphs[index].width}px`);
@@ -510,7 +582,7 @@
       messageCell.append(subjectRow);
       const repoCell = element('td', 'log-root');
       const stripe = element('span', `color-${repoColors.get(commit.repoId) ?? 0}`);
-      stripe.title = commit.repoName;
+      stripe.dataset.tip = commit.repoName;
       repoCell.append(stripe);
       row.append(repoCell, element('td', 'author-cell', commit.author), messageCell, element('td', 'date-cell', logDate(commit.time)));
       const select = () => {
@@ -522,20 +594,26 @@
         select();
         showMenu([
           { label: '复制修订版本号', run: () => send('copyText', { text: commit.hash }) },
-          { label: '复制提交说明', run: () => send('copyText', { text: commit.message }) },
+          { label: '复制提交说明', run: () => send('copyText', { text: commit.description ? `${commit.message}\n\n${commit.description}` : commit.message }) },
+          { label: '创建补丁…', disabled: history.operationBusy, run: () => send('createPatch', { key: commit.key }) },
           '-',
           { label: '拣选提交（Cherry-pick）…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'cherry-pick', key: commit.key }) },
           { label: '还原提交（Revert）…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'revert', key: commit.key }) },
           { label: '从此提交新建分支…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'newBranch', key: commit.key }) },
           '-',
           { label: '检出此修订版本…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'checkout', key: commit.key }) },
-          { label: '将当前分支重置到这里…', danger: true, disabled: history.operationBusy, run: () => send('commitAction', { action: 'reset', key: commit.key }) }
+          { label: '将当前分支重置到这里…', danger: true, disabled: history.operationBusy, run: () => send('commitAction', { action: 'reset', key: commit.key }) },
+          '-',
+          { label: '转到父提交', hint: '→', disabled: !commit.parents.length, run: () => goToParent(commit) },
+          { label: '转到子提交', hint: '←', disabled: !logCommits.some(item => item.repoId === commit.repoId && item.parents.includes(commit.hash)), run: () => goToChild(commit) }
         ], event.clientX, event.clientY);
       });
       row.addEventListener('click', select);
 
       row.addEventListener('keydown', event => {
         if (event.key === 'Enter') select();
+        if (event.key === 'ArrowRight') { event.preventDefault(); goToParent(commit); return; }
+        if (event.key === 'ArrowLeft') { event.preventDefault(); goToChild(commit); return; }
         const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
         if (step && logCommits[index + step]) {
           event.preventDefault();
@@ -593,7 +671,7 @@
 
   function refBadge(kind, label, title) {
     const badge = element('span', 'ref-badge ' + kind);
-    badge.title = title;
+    badge.dataset.tip = title;
     if (kind === 'paired') {
       const back = ideaIcon('currentBranch');
       back.classList.add('ref-icon', 'paired-tag');
@@ -635,6 +713,10 @@
         selectedFile = id;
         diff.disabled = false;
         openFile(id);
+      }, (file, event) => {
+        selectedFile = file.id;
+        diff.disabled = false;
+        showFileMenu(file, event);
       }));
     }
     if (!groups.length) list.append(element('div', 'detail-loading', '正在读取提交…'));
@@ -647,6 +729,36 @@
         element('div', 'muted', fullName(commit.time)));
     }
     target.append(toolbar, list, header);
+  }
+
+  /* IDEA's changes-browser menu on a file of the selected commit or of a branch comparison. */
+  function showFileMenu(file, event) {
+    /* A comparison with the working tree has no revision to show, annotate, apply, get or make a patch of. */
+    const revision = !compare || !compare.groups.find(group => group.files.includes(file))?.working;
+    const act = (type, extra = {}) => () => send(type, { id: file.id, ...extra });
+    showMenu([
+      { label: '显示差异', run: () => send(compare ? 'openCompareFile' : 'openHistoryFile', { id: file.id }) },
+      { label: '与本地文件比较', run: () => send('compareHistoryFile', { id: file.id }) },
+      { label: '跳转到源文件', run: () => send('openHistorySource', { id: file.id }) },
+      /* IDEA Vcs.RepositoryChangesBrowserMenu and Vcs.FileHistory.ContextMenu, on the file of this revision. */
+      ...(revision ? [
+        { label: '显示历史记录', title: '这个文件到该提交为止的历史', run: act('fileHistory') },
+        { label: '按修订显示文件', disabled: file.status === 'D', run: act('openRevision') },
+        { label: '注解此修订', disabled: file.status === 'D', run: act('annotateRevision') }
+      ] : []),
+      '-',
+      ...(revision ? [
+        { label: '应用所选更改', title: '把这个提交里该文件的改动套用到工作区', run: act('applyFile') },
+        { label: '还原所选更改', title: '撤销这个提交里该文件的改动', run: act('applyFile', { reverse: true }) },
+        { label: '获取此版本', disabled: file.status === 'D', title: '用该提交里的文件替换本地文件', run: act('getFile') },
+        '-'
+      ] : []),
+      { label: '创建补丁…', disabled: !revision, run: act('createPatch') },
+      ...(history.path && !compare ? [{ label: '显示所有受影响的文件', title: '这个提交里的全部文件', run: () => send('selectCommit', { key: activeCommit, all: true }) }] : []),
+      '-',
+      { label: revealLabel, run: () => send('revealFile', { id: file.id }) },
+      { label: '复制路径', run: () => send('copyText', { text: file.path }) }
+    ], event.clientX, event.clientY);
   }
 
   on('history', message => {
@@ -669,6 +781,7 @@
     }
     renderHistory(treeChanged);
     operationState();
+    revealPending();
   });
   on('favorites', message => {
     history.favorites = message.favorites;
@@ -685,8 +798,15 @@
     renderDetail();
   });
   on('detail', message => {
-    if (message.detail.key === activeCommit) { detail = message.detail; renderDetail(); }
+    if (message.detail.key === activeCommit) {
+      detail = message.detail;
+      /* The file history lists the followed file alone, under the name it had in this commit: it is selected,
+       * so its diff is one click away. */
+      if (history.path && detail.files.length === 1) selectedFile = detail.files[0].id;
+      renderDetail();
+    }
   });
+  on('focusCommit', message => focusRow(message.key));
   on('historyBusy', message => {
     history.busy = message.busy;
     byId('log-refresh').disabled = message.busy;

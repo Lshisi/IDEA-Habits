@@ -11,8 +11,8 @@ body[data-view="maven"]:is(.vscode-light, .vscode-high-contrast-light) { --mv-me
 .mv-toolbar > * { flex-shrink: 0; }
 .mv-toolbar .tool-button { width: 24px; min-width: 0; height: 24px; padding: 0; }
 .mv-toolbar .mv-sync-arrow { width: 14px; }
-.mv-toolbar .tool-button:hover:not(:disabled), .mv-toolbar [aria-pressed="true"] { background: var(--mv-pressed); }
-.mv-toolbar :disabled .mv-glyph { background: currentColor; mask: var(--mv-dark) center / contain no-repeat; }
+.mv-toolbar .tool-button:hover:not([aria-disabled="true"]), .mv-toolbar [aria-pressed="true"] { background: var(--mv-pressed); }
+.mv-toolbar [aria-disabled="true"] .mv-glyph { background: currentColor; mask: var(--mv-dark) center / contain no-repeat; }
 .mv-separator { height: 20px; margin: 0 2px; background: var(--line); flex: 0 0 1px; }
 
 .mv-glyph { position: relative; display: inline-block; width: 16px; height: 16px; background: var(--mv-dark) center / contain no-repeat; }

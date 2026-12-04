@@ -3,9 +3,14 @@
   const { app, element, button, checkbox, send, on, ready } = window.ideaKit;
   let state = { plans: [], busy: false };
   let active = null;
-  app.innerHTML = '<main class="push-layout"><header class="toolbar"><strong>推送提交</strong><span class="toolbar-spacer"></span><button id="push-refresh" class="tool-button" title="刷新待推送提交"><span class="codicon codicon-refresh"></span></button></header><p class="push-hint">检查本地分支、远端目标和待推送提交。提交列表基于最近获取的远端引用。</p><div class="push-content"><section id="push-repos"></section><aside id="push-detail">选择一条提交查看文件与差异</aside></div><footer class="push-footer"><span id="push-summary"></span><button id="push-submit" class="primary">推送</button></footer></main>';
+  /* IDEA "Push tags": the repositories whose every tag is pushed along; VS Code's git.allowForcePush decides
+   * whether a rejected branch can be forced. */
+  const tagsByRepo = new Set();
+  let allowForce = false;
+  app.innerHTML = '<main class="push-layout"><header class="toolbar"><strong>推送提交</strong><span class="toolbar-spacer"></span><button id="push-refresh" class="tool-button" data-tip="刷新待推送提交" aria-label="刷新待推送提交"><span class="codicon codicon-refresh"></span></button></header><p class="push-hint">检查本地分支、远端目标和待推送提交。提交列表基于最近获取的远端引用。</p><div class="push-content"><section id="push-repos"></section><aside id="push-detail">选择一条提交查看文件与差异</aside></div><footer class="push-footer"><span id="push-summary"></span><button id="push-submit" class="primary">推送</button></footer></main>';
   const byId = id => document.getElementById(id);
-  byId('push-submit').onclick = () => send('push');
+  window.ideaTip.actionable(byId('push-refresh'));
+  byId('push-submit').onclick = () => send('push', { tags: [...tagsByRepo] });
   byId('push-refresh').onclick = () => send('refresh');
   function render() {
     const repos = byId('push-repos'); repos.replaceChildren();
@@ -20,26 +25,37 @@
       const branch = element('input'); branch.value = plan.target.destination.slice(11); branch.setAttribute('aria-label', '远端分支');
       const tracking = checkbox(plan.target.setUpstream, false, () => target());
       const trackLabel = element('label', 'push-tracking'); trackLabel.append(tracking, document.createTextNode('设为上游'));
+      const tags = checkbox(tagsByRepo.has(plan.repoId), false, () => {
+        if (tags.checked) tagsByRepo.add(plan.repoId); else tagsByRepo.delete(plan.repoId);
+      });
+      const tagsLabel = element('label', 'push-tracking'); tagsLabel.dataset.tip = '推送这个仓库的全部标签';
+      tagsLabel.append(tags, document.createTextNode('推送标签'));
       const target = () => send('pushTarget', { repoId: plan.repoId, remote: remote.value, branch: branch.value, setUpstream: tracking.checked });
       remote.onchange = branch.onchange = target;
       branch.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); target(); } };
-      remote.disabled = branch.disabled = tracking.disabled = state.busy || !!plan.done;
-      heading.append(remote, branch, trackLabel); section.append(heading);
+      remote.disabled = branch.disabled = tracking.disabled = tags.disabled = state.busy || !!plan.done;
+      heading.append(remote, branch, trackLabel, tagsLabel); section.append(heading);
       if (plan.done) section.append(element('div', 'push-success', '已推送'));
       else {
         if (plan.error) {
           section.append(element('pre', 'push-error', plan.error));
-          if (plan.rejected && plan.branch.current) {
+          if (plan.rejected) {
             const retry = element('div', 'push-retry');
-            for (const [mode, label] of [['merge', '合并远端后重试'], ['rebase', '变基到远端后重试']]) {
-              const node = button(label, label, () => send('retry', { repoId: plan.repoId, mode }), 'secondary'); node.disabled = state.busy; retry.append(node);
+            if (plan.branch.current) {
+              for (const [mode, label] of [['merge', '合并远端后重试'], ['rebase', '变基到远端后重试']]) {
+                const node = button(label, '', () => send('retry', { repoId: plan.repoId, mode }), 'secondary'); node.disabled = state.busy; retry.append(node);
+              }
+            }
+            if (allowForce) {
+              const force = button('强制推送', '远端仍是上次获取时的提交时，用本地分支覆盖它', () => send('forcePush', { repoId: plan.repoId, tags: [...tagsByRepo] }), 'secondary push-force');
+              force.disabled = state.busy; retry.append(force);
             }
             section.append(retry);
           }
         }
         section.append(element('div', 'push-count', `${plan.commits.length}${plan.hasMore ? '+' : ''} 个待推送提交`));
         for (const commit of plan.commits) {
-          const row = button('', `${commit.author}\n${commit.hash}`, () => {
+          const row = button('', `${commit.author}\n${commit.hash}${commit.description ? `\n\n${commit.description}` : ''}`, () => {
             active = { repoId: plan.repoId, key: commit.key }; send('pushCommit', active);
           }, 'push-commit');
           row.append(element('code', 'muted', commit.hash.slice(0, 8)), element('span', '', commit.message), element('span', 'muted', commit.author));
@@ -57,7 +73,7 @@
     byId('push-submit').disabled = state.busy || !plans.length;
     byId('push-refresh').disabled = state.busy;
   }
-  on('pushState', message => { state = message; render(); });
+  on('pushState', message => { state = message; allowForce = message.force !== false; render(); });
   on('pushDetail', message => {
     if (active?.repoId !== message.repoId || active?.key !== message.commit.key) return;
     const target = byId('push-detail'); target.replaceChildren(element('strong', '', message.commit.message));

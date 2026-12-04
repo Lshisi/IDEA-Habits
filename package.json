@@ -360,6 +360,16 @@
         "enablement": "!commitBusy && !conflict && !commitGroupEmpty"
       },
       {
+        "command": "ideaHabits.gitFile.revealFinder",
+        "title": "在“访达”中显示",
+        "category": "Git"
+      },
+      {
+        "command": "ideaHabits.gitFile.revealExplorer",
+        "title": "在文件管理器中显示",
+        "category": "Git"
+      },
+      {
         "command": "ideaHabits.gitFile.annotate",
         "title": "使用 Git 追溯注解",
         "category": "Git"
@@ -496,6 +506,40 @@
         "enablement": "!commitBusy && (commitNoRepository || !operationInProgress)"
       },
       {
+        "command": "ideaHabits.git.init",
+        "title": "初始化仓库",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.git.applyPatch",
+        "title": "应用补丁…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.git.applyPatchFromClipboard",
+        "title": "从剪贴板应用补丁",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
+        "command": "ideaHabits.commitView.diff",
+        "title": "显示所选文件的差异",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.commitView.amend",
+        "title": "修改上一次提交",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.log.goToRef",
+        "title": "转到哈希/分支/标签",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy"
+      },
+      {
         "command": "ideaHabits.fetch",
         "title": "获取远端更新（Fetch）",
         "category": "IDEA Habits",
@@ -564,6 +608,18 @@
         "command": "ideaHabits.gitFile.markResolved",
         "title": "标记冲突已解决",
         "category": "IDEA Habits",
+        "enablement": "!commitBusy && conflict"
+      },
+      {
+        "command": "ideaHabits.gitFile.acceptYours",
+        "title": "接受己方",
+        "category": "Git",
+        "enablement": "!commitBusy && conflict"
+      },
+      {
+        "command": "ideaHabits.gitFile.acceptTheirs",
+        "title": "接受对方",
+        "category": "Git",
         "enablement": "!commitBusy && conflict"
       },
       {
@@ -728,9 +784,19 @@
           "group": "4_tools@1"
         },
         {
-          "command": "ideaHabits.commitView.log",
+          "command": "ideaHabits.git.applyPatch",
+          "when": "view == ideaHabits.changes",
+          "group": "4_tools@2"
+        },
+        {
+          "command": "ideaHabits.git.applyPatchFromClipboard",
           "when": "view == ideaHabits.changes",
           "group": "4_tools@3"
+        },
+        {
+          "command": "ideaHabits.commitView.log",
+          "when": "view == ideaHabits.changes",
+          "group": "4_tools@4"
         }
       ],
       "webview/context": [
@@ -773,6 +839,16 @@
           "command": "ideaHabits.gitFile.ignore",
           "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup)",
           "group": "3_file@3"
+        },
+        {
+          "command": "ideaHabits.gitFile.revealFinder",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && isMac",
+          "group": "3_file@4"
+        },
+        {
+          "command": "ideaHabits.gitFile.revealExplorer",
+          "when": "webviewId == ideaHabits.changes && webviewSection == commitFile && !isMac",
+          "group": "3_file@4"
         },
         {
           "command": "ideaHabits.gitFile.createPatch",
@@ -822,7 +898,17 @@
         {
           "command": "ideaHabits.gitFile.markResolved",
           "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && conflict",
+          "group": "0_conflict@4"
+        },
+        {
+          "command": "ideaHabits.gitFile.acceptYours",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && conflict",
           "group": "0_conflict@2"
+        },
+        {
+          "command": "ideaHabits.gitFile.acceptTheirs",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && conflict",
+          "group": "0_conflict@3"
         },
         {
           "command": "ideaHabits.changeList.new",
@@ -1009,6 +1095,22 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "ideaHabits.commitView.diff",
+          "when": "false"
+        },
+        {
+          "command": "ideaHabits.commitView.amend",
+          "when": "false"
+        },
+        {
+          "command": "ideaHabits.gitFile.acceptYours",
+          "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.acceptTheirs",
+          "when": "never"
+        },
         {
           "command": "ideaHabits.commitView.commit",
           "when": "false"
@@ -1250,6 +1352,14 @@
         {
           "command": "ideaHabits.gitFile.clone",
           "when": "never"
+        },
+        {
+          "command": "ideaHabits.gitFile.revealFinder",
+          "when": "false"
+        },
+        {
+          "command": "ideaHabits.gitFile.revealExplorer",
+          "when": "false"
         }
       ],
       "ideaHabits.remoteMenu": [
@@ -1348,6 +1458,36 @@
         "mac": "cmd+shift+k",
         "command": "ideaHabits.push",
         "when": "!terminalFocus"
+      },
+      {
+        "key": "ctrl+d",
+        "mac": "cmd+d",
+        "command": "ideaHabits.commitView.diff",
+        "when": "focusedView == ideaHabits.changes && !commitBusy"
+      },
+      {
+        "key": "ctrl+alt+z",
+        "mac": "cmd+alt+z",
+        "command": "ideaHabits.rollback",
+        "when": "focusedView == ideaHabits.changes && !commitBusy"
+      },
+      {
+        "key": "alt+0",
+        "mac": "cmd+0",
+        "command": "ideaHabits.open",
+        "when": "!terminalFocus"
+      },
+      {
+        "key": "ctrl+alt+m",
+        "mac": "ctrl+alt+m",
+        "command": "ideaHabits.commitView.amend",
+        "when": "focusedView == ideaHabits.changes && !commitBusy"
+      },
+      {
+        "key": "ctrl+f",
+        "mac": "cmd+f",
+        "command": "ideaHabits.log.goToRef",
+        "when": "focusedView == ideaHabits.history"
       }
     ],
     "configurationDefaults": {

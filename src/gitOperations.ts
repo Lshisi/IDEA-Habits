@@ -9,6 +9,8 @@ const editorEnv = { GIT_EDITOR: 'true', LC_ALL: 'C' };
 export class GitOperations {
   private readonly running = new Map<string, string>();
   private readonly states = new Map<string, RepositoryOperation>();
+  /* Files marked resolved since the operation began, for IDEA's "Revert Resolved". */
+  private readonly resolved = new Map<string, Set<string>>();
   private readonly pending: Record<string, PendingLocalChanges>;
 
   constructor(readonly git: GitClient, private readonly storage: vscode.Memento,
@@ -21,16 +23,28 @@ export class GitOperations {
   get preserveChanges(): boolean { return this.storage.get<boolean>('gitPreserveChanges', true); }
   hasPending(repoId: string): boolean { return !!this.pending[repoId]; }
   get snapshot(): RepositoryOperation[] {
-    return [...this.states.values()].map(state => ({ ...state, running: this.running.get(state.repoId), pending: this.pending[state.repoId] }));
+    return [...this.states.values()].map(state => ({ ...state, running: this.running.get(state.repoId), pending: this.pending[state.repoId],
+      resolved: this.resolved.get(state.repoId)?.size }));
   }
 
   async refreshState(repo: NativeRepository): Promise<void> {
     const repoId = repo.rootUri.toString();
-    this.states.set(repoId, { repoId, repoName: name(repo), operation: await this.git.operation(repo),
-      conflicts: repo.state.mergeChanges.length });
+    const operation = await this.git.operation(repo);
+    const resolved = this.resolved.get(repoId);
+    if (resolved) {
+      for (const change of repo.state.mergeChanges) {
+        resolved.delete(path.relative(repo.rootUri.fsPath, change.uri.fsPath).split(path.sep).join('/'));
+      }
+      if (!operation) resolved.clear();
+      if (!resolved.size) this.resolved.delete(repoId);
+    }
+    this.states.set(repoId, { repoId, repoName: name(repo), operation, conflicts: repo.state.mergeChanges.length });
   }
 
-  remove(repo: NativeRepository): void { this.states.delete(repo.rootUri.toString()); }
+  remove(repo: NativeRepository): void {
+    this.states.delete(repo.rootUri.toString());
+    this.resolved.delete(repo.rootUri.toString());
+  }
 
   async run<T>(title: string, repos: NativeRepository[], action: (progress: vscode.Progress<{message?: string}>, token: vscode.CancellationToken) => Promise<T>,
     cancellable = false): Promise<T> {
@@ -249,7 +263,50 @@ export class GitOperations {
     return this.each('标记冲突已解决', [repo], async repo => {
       await this.git.saveChanges(repo, files.map(path => ({ path })));
       await this.git.run(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(files), false);
+      const id = repo.rootUri.toString();
+      this.resolved.set(id, new Set([...this.resolved.get(id) ?? [], ...files]));
       return `已标记 ${files.length} 个文件为已解决`;
+    });
+  }
+
+  /* IDEA "Accept Yours" / "Accept Theirs": one side of each conflicted file, which is then resolved. Git calls the
+   * commits being replayed "theirs" during a rebase, so there IDEA's sides are the other way round. */
+  async accept(repo: NativeRepository, files: string[], side: 'ours' | 'theirs'): Promise<string> {
+    const action = side === 'ours' ? '接受己方' : '接受对方';
+    return this.each(action, [repo], async repo => {
+      await this.git.saveChanges(repo, files.map(path => ({ path })));
+      const rebase = (await this.git.operation(repo)) === 'rebase';
+      const version = (side === 'ours') !== rebase ? '--ours' : '--theirs';
+      await this.git.run(repo, ['checkout', version, '--pathspec-from-file=-', '--pathspec-file-nul'], nul(files), false);
+      await this.git.run(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(files), false);
+      const id = repo.rootUri.toString();
+      this.resolved.set(id, new Set([...this.resolved.get(id) ?? [], ...files]));
+      return `已${action} ${files.length} 个文件`;
+    });
+  }
+
+  /* IDEA "Revert Resolved": the files resolved since the operation began get their conflict markers back. */
+  async revertResolved(repo: NativeRepository): Promise<string> {
+    const files = [...this.resolved.get(repo.rootUri.toString()) ?? []];
+    if (!files.length) throw new Error('没有可还原的已解决文件。');
+    const choice = await vscode.window.showWarningMessage(`还原 ${files.length} 个已解决的文件为冲突状态？`, { modal: true,
+      detail: `${name(repo)}\n${files.join('\n')}\n文件内容会被冲突标记替换。` }, '还原已解决');
+    if (choice !== '还原已解决') return '已取消。';
+    return this.each('还原已解决', [repo], async repo => {
+      await this.git.saveRepository(repo);
+      await this.git.run(repo, ['checkout', '-m', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(files), false);
+      this.resolved.delete(repo.rootUri.toString());
+      return `已还原 ${files.length} 个文件`;
+    });
+  }
+
+  /* IDEA "Apply Patch": the patch onto the working tree, all of it or nothing (git apply). */
+  async applyPatch(repos: NativeRepository[], patch: string): Promise<string> {
+    return this.each('应用补丁', repos, async repo => {
+      await this.ready(repo);
+      await this.git.saveRepository(repo);
+      await repo.apply(patch);
+      return '已应用补丁';
     });
   }
 }

@@ -17,6 +17,7 @@
 .push-error { white-space: pre-wrap; color: var(--vscode-errorForeground); font: inherit; }
 .push-success { padding: 10px 0; color: var(--vscode-gitDecoration-addedResourceForeground); }
 .push-retry { display: flex; gap: 8px; }
+.push-force { color: var(--vscode-errorForeground); }
 .push-footer { border-top: 1px solid var(--line); padding: 12px 18px; display: flex; align-items: center; justify-content: space-between; }
 .primary, .secondary { padding: 5px 14px; border-radius: 4px; }
 .primary { background: var(--blue); color: var(--vscode-button-foreground); }

@@ -6,6 +6,10 @@ import { Branch, BranchPushTarget, Change, Commit, GitApi, GitOperation, History
 
 export const ALL_BRANCHES = '*';
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+/* Ends the six fields of a log record that is followed by its `--name-status` entries. */
+const FOLLOW_END = '\x1e';
+const HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const PATCH_ARGS = ['--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
 
 /* NUL-separated pathspec list consumed through --pathspec-from-file, immune to command-line length limits. */
 export const nul = (paths: string[]): string => paths.join('\0') + '\0';
@@ -222,16 +226,23 @@ export class GitClient {
     return { remote, destination, setUpstream: !upstreamRemote };
   }
 
-  /* paths: IDEA "Show History" of one file; the log then lists only the commits touching them. */
+  /* paths: IDEA "Show History" of one file; the log then lists only the commits touching them. `follow` keeps the
+   * history of that one file across renames: git then also reports the file's change in every record
+   * (`--name-status`), from which the name it had in the commit is read. */
   async log(repo: NativeRepository, scope: string, limit: number, paths?: string[], filter?: LogFilter,
-    token?: vscode.CancellationToken, excludeRemote?: string): Promise<Commit[]> {
+    token?: vscode.CancellationToken, excludeRemote?: string, follow = false): Promise<Commit[]> {
     if (!repo.state.HEAD?.commit && !scope) return [];
+    const track = follow && paths?.length === 1;
     const args = ['log', '--date-order', '--parents', '--decorate=full', '--decorate-refs-exclude=refs/remotes/*/HEAD', '-z',
-      '--format=%H%x00%P%x00%aN%x00%ct%x00%D%x00%B'];
+      `--format=%H%x00%P%x00%aN%x00%ct%x00%D%x00%B${track ? '%x00' + FOLLOW_END : ''}`];
+    if (track) args.push('--follow', '--name-status', '--find-renames');
     if (!filter?.text && !filter?.author && !filter?.since) args.push(`--max-count=${limit}`);
     const pathspec = ['--', ...(paths?.length ? paths : [])];
     if (excludeRemote) args.push('--not', `--remotes=${excludeRemote}`, '--not');
     if (scope === ALL_BRANCHES) args.push('--all');
+    /* `--follow` only carries the history through a rename when the revision is named before `--end-of-options`
+     * (`git log --follow HEAD -- path`); with `--end-of-options HEAD` git silently stops at the rename. */
+    else if (track) args.push(scope || 'HEAD', '--end-of-options');
     else args.push('--end-of-options', scope || 'HEAD');
     args.push(...pathspec);
     if (token?.isCancellationRequested) throw new vscode.CancellationError();
@@ -247,10 +258,36 @@ export class GitClient {
       const errors: Buffer[] = [];
       let pending = '';
       let fields: string[] = [];
+      let changes: { status: string; path: string; oldPath?: string }[] = [];
+      let currentPath = track ? paths![0] : undefined;
+      let expect: 'status' | 'path' | 'old' | 'new' = 'status';
+      let status = '';
+      let old = '';
       let complete = false;
       let resultBytes = 0;
       let readFailure: Error | undefined;
       const cancellation = token?.onCancellationRequested(() => child.kill());
+      const add = (record: string[], changes: { path: string; oldPath?: string }[]) => {
+        const [hash, parents, author, time, refs, body] = record;
+        let followedPath: string | undefined;
+        if (currentPath !== undefined) {
+          /* A rename entry names the file after (path) and before (oldPath) the rename. */
+          followedPath = changes[0]?.path ?? currentPath;
+          currentPath = changes[0]?.oldPath ?? followedPath;
+        }
+        if (filter?.author && author !== filter.author || filter?.since && Number(time) < filter.since) return;
+        const text = `${body} ${hash} ${author} ${refs}`;
+        if (needle && !(filter?.matchCase ? text : text.toLocaleLowerCase()).includes(needle)) return;
+        const message = body.split('\n')[0];
+        const description = body.slice(message.length).trim();
+        resultBytes += Buffer.byteLength(`${hash}${parents}${author}${refs}${body}`, 'utf8');
+        if (resultBytes > 32 * 1024 * 1024) { readFailure = new Error('Git 日志结果超过 32 MiB，请缩小查询范围。'); child.kill(); return; }
+        commits.push({ key: JSON.stringify([repo.rootUri.toString(), hash]), repoId: repo.rootUri.toString(),
+          repoName: path.basename(repo.rootUri.fsPath), hash, parents: parents ? parents.split(' ') : [],
+          merge: parents.includes(' '), author, time: Number(time), refs, message,
+          ...(description ? { description } : {}), ...(followedPath ? { followedPath } : {}) });
+        if (commits.length >= limit) { complete = true; child.kill(); }
+      };
       child.stdout.on('data', (chunk: string) => {
         if (complete || readFailure) return;
         pending += chunk;
@@ -258,20 +295,25 @@ export class GitClient {
           readFailure = new Error('单条 Git 日志超过 32 MiB，无法读取。'); child.kill(); return;
         }
         let end: number;
-        while ((end = pending.indexOf('\0')) >= 0) {
-          fields.push(pending.slice(0, end)); pending = pending.slice(end + 1);
-          if (fields.length !== 6) continue;
-          const [hash, parents, author, time, refs, body] = fields; fields = [];
-          if (filter?.author && author !== filter.author || filter?.since && Number(time) < filter.since) continue;
-          const text = `${body} ${hash} ${author} ${refs}`;
-          if (needle && !(filter?.matchCase ? text : text.toLocaleLowerCase()).includes(needle)) continue;
-          const message = body.split('\n')[0];
-          resultBytes += Buffer.byteLength(`${hash}${parents}${author}${refs}${message}`, 'utf8');
-          if (resultBytes > 32 * 1024 * 1024) { readFailure = new Error('Git 日志结果超过 32 MiB，请缩小查询范围。'); child.kill(); break; }
-          commits.push({ key: JSON.stringify([repo.rootUri.toString(), hash]), repoId: repo.rootUri.toString(),
-            repoName: path.basename(repo.rootUri.fsPath), hash, parents: parents ? parents.split(' ') : [],
-            merge: parents.includes(' '), author, time: Number(time), refs, message });
-          if (commits.length >= limit) { complete = true; child.kill(); break; }
+        while (!complete && !readFailure && (end = pending.indexOf('\0')) >= 0) {
+          const field = pending.slice(0, end); pending = pending.slice(end + 1);
+          if (!track) {
+            fields.push(field);
+            if (fields.length === 6) { add(fields, []); fields = []; }
+            continue;
+          }
+          /* Six fields, the marker, then the record's entries up to the next hash. */
+          if (fields.length <= 6) { fields.push(field); continue; }
+          const value = expect === 'status' ? field.replace(/^\n/, '') : field;
+          if (HASH.test(value)) { add(fields, changes); fields = [value]; changes = []; expect = 'status'; continue; }
+          if (expect === 'status') {
+            if (value === '') continue;
+            status = value; expect = /^[RC]/.test(value) ? 'old' : 'path';
+          } else if (expect === 'old') { old = value; expect = 'new'; }
+          else {
+            changes.push(expect === 'new' ? { status, path: value, oldPath: old } : { status, path: value });
+            expect = 'status';
+          }
         }
       });
       child.stderr.on('data', (chunk: Buffer) => errors.push(chunk));
@@ -281,7 +323,11 @@ export class GitClient {
         if (token?.isCancellationRequested) reject(new vscode.CancellationError());
         else if (readFailure) reject(readFailure);
         else if (!complete && code !== 0) reject(new Error(redact(Buffer.concat(errors).toString('utf8').trim() || '读取 Git 日志失败。')));
-        else resolve(commits);
+        else {
+          /* The last record has no next hash to end it. */
+          if (track && fields.length === 7 && !complete) add(fields, changes);
+          resolve(commits);
+        }
       });
       child.stdin.end();
     });
@@ -293,7 +339,8 @@ export class GitClient {
     return (await this.run(repo, args)).split('\n').filter(Boolean).map(line => line.replace(/^\s*\d+\s+/, ''));
   }
 
-  async detail(repo: NativeRepository, commit: Commit): Promise<HistoryDetail> {
+  /* path: IDEA "Show History" of one file; only its change is listed, under the name it had in this commit. */
+  async detail(repo: NativeRepository, commit: Commit, path?: string): Promise<HistoryDetail> {
     const metadata = await this.run(repo, ['show', '-s', '--format=%P%x00%B', commit.hash, '--']);
     const separator = metadata.indexOf('\0');
     const parent = metadata.slice(0, separator).split(' ')[0];
@@ -301,7 +348,30 @@ export class GitClient {
       ['diff', '--name-status', '-z', '--find-renames', parent, commit.hash, '--'] :
       ['diff-tree', '--root', '--no-commit-id', '--name-status', '-z', '-r', commit.hash, '--'];
     const raw = await this.run(repo, args);
-    return { key: commit.key, parent, message: metadata.slice(separator + 1).trim(), files: parseNameStatus(raw, commit.key) };
+    return { key: commit.key, parent, message: metadata.slice(separator + 1).trim(),
+      files: parseNameStatus(raw, commit.key).filter(file => !path || file.path === path) };
+  }
+
+  /* IDEA "Create Patch" and "Apply Selected Changes" from the log: the change of these files between two revisions. */
+  between(repo: NativeRepository, base: string, right: string, files: Pick<HistoryFile, 'path' | 'oldPath'>[]): Promise<Buffer> {
+    const paths = [...new Set(files.flatMap(file => file.oldPath ? [file.oldPath, file.path] : [file.path]))];
+    return this.execRaw(repo, ['diff', ...PATCH_ARGS, base || EMPTY_TREE, right, '--', ...paths]);
+  }
+
+  /* IDEA "Get": one revision of a file, byte for byte. */
+  content(repo: NativeRepository, revision: string, file: string): Promise<Buffer> {
+    return this.execRaw(repo, ['show', `${revision}:${file}`]);
+  }
+
+  /* IDEA "Go To Hash/Branch/Tag": the commit an expression names, in this repository. */
+  async resolveRevision(repo: NativeRepository, expression: string): Promise<string> {
+    return (await this.run(repo, ['rev-parse', '--verify', '--end-of-options', `${expression}^{commit}`])).trim();
+  }
+
+  /* IDEA "Amend commit": the message of the commit that will be replaced. */
+  async headMessage(repo: NativeRepository): Promise<{ hash: string; message: string }> {
+    const [hash, message] = (await this.run(repo, ['log', '-1', '--format=%H%x00%B'])).split('\0');
+    return { hash, message: (message ?? '').trimEnd() };
   }
 
   /* IDEA "Compare with current branch": what the target branch adds since it diverged from base. */

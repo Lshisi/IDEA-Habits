@@ -2,6 +2,10 @@ import * as vscode from 'vscode';
 
 export interface ScmChange { uri: vscode.Uri; originalUri: vscode.Uri; status: number }
 
+/* VS Code git API `ForcePushMode`: 0 is `--force`, 1 the `--force-with-lease` IDEA performs, 2 adds `--force-if-includes`. */
+export type ForcePushMode = 0 | 1 | 2;
+export const FORCE_WITH_LEASE: ForcePushMode = 1;
+
 export interface NativeRepository {
   rootUri: vscode.Uri;
   state: {
@@ -15,7 +19,8 @@ export interface NativeRepository {
   };
   status(): Promise<void>;
   fetch(options: { remote?: string; ref?: string; all?: boolean; prune?: boolean }): Promise<void>;
-  push(remoteName?: string, branchName?: string, setUpstream?: boolean): Promise<void>;
+  push(remoteName?: string, branchName?: string, setUpstream?: boolean, force?: ForcePushMode): Promise<void>;
+  apply(patch: string): Promise<void>;
   addRemote(name: string, url: string): Promise<void>;
   removeRemote(name: string): Promise<void>;
 }
@@ -79,6 +84,10 @@ export interface Commit {
   time: number;
   refs: string;
   message: string;
+  /* The lines under the subject, shown by IDEA's commit tooltip. */
+  description?: string;
+  /* File history: the name the followed file had in this commit. */
+  followedPath?: string;
 }
 
 export interface HistoryFile {
@@ -143,6 +152,8 @@ export interface RepositoryOperation {
   operation?: GitOperation;
   running?: string;
   conflicts: number;
+  /* Files resolved since the operation began; "还原已解决" makes them conflicts again. */
+  resolved?: number;
   pending?: PendingLocalChanges;
 }
 export type GitStatusAction = 'refresh' | 'fetch' | 'update' | 'push' | 'changes';

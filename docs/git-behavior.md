@@ -28,3 +28,21 @@ IDEA Habits displays the workspace's total changed-file count as `Δ`, with deta
 | Push | Review the selected repository's outgoing commits and target before pushing. |
 
 VS Code status-bar items expose a command. The command opens a native Quick Pick, with a repository page and Back button for repository actions. Each repository row also has a direct Fetch button. It does not create an IDEA-style floating nested popup outside the VS Code extension API.
+
+## Open In and tooltips
+
+IDEA names the platform's file manager in its `action.RevealIn` (`ActionsBundle.properties` of IDEA 2025.3.1, zh-CN): `在“访达”中显示` on macOS and `在 {0} 中显示` elsewhere. IDEA Habits contributes one command per platform (`isMac`) for the same wording. The working file is revealed; a change that deleted it reveals its folder, since Finder has nothing to select.
+
+IDEA waits `ide.tooltip.initialDelay` (1200 ms) before a tooltip and `ide.tooltip.reshowDelay` (500 ms) for the next one (`misc/registry.properties`). The `title` tooltip of a webview belongs to the browser: it is neither themed nor placed by the page. IDEA Habits draws its own after 0.5 s, the delay of VS Code's hovers, with the action name and its shortcut as a key chip, on greyed-out buttons as well.
+
+## Log, file history and patches
+
+IDEA's `Vcs.Log.GoToParent` is **→** and `Vcs.Log.GoToChild` is **←** (`VcsActions.xml`, IDEA 2025.3.1): the parent is the earlier row, so the arrow points the way the selection moves in the table. `Vcs.Log.GoToHash` is ⌘F. IDEA has the whole log in memory; the VS Code log pages, so a parent outside the loaded pages requests the next page until it is in view. IDEA's recent branches (`VcsLogBranchesPanel`, `MAX_RECENT_CHECKOUT_BRANCHES`) hold five per repository.
+
+`git log --follow` needs the revision before `--end-of-options` (`git log --follow HEAD --end-of-options -- path`); a revision after `--end-of-options` stops at the rename silently. The history of a renamed file is therefore walked from the name the file has now, and a row shows the file under the name it had in that commit (`--name-status --find-renames`). "Show History" at an older revision follows from the name at that revision, so it does not reach commits made after a later rename.
+
+`--force-with-lease` is the only force push (`ForcePushMode.ForceWithLease` of VS Code's Git API): the remote is overwritten only if it still points where the last fetch left it. The button appears only when `git.allowForcePush` is on. "Push tags" pushes `refs/tags/*:refs/tags/*`, IDEA's "all tags" option of the push dialog. Pushes go through the Git API of VS Code, which supplies the credentials.
+
+IDEA's "Resolve" / accept side is `git checkout --ours|--theirs` followed by `git add`; during a rebase the sides are swapped, because "ours" is then the branch rebased onto. "Revert resolved" is `git checkout -m -- <path>`, which recreates the conflict markers after `git add`.
+
+Patches are applied with `git apply` (VS Code's `Repository.apply` and the same command for a single file's change): it is atomic, nothing changes when the patch does not fit, and the three-way merge of `git apply --3way` is not attempted.

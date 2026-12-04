@@ -1,6 +1,6 @@
 /* Loader for the extension webviews. The HTML shell only links style.css and this file; everything else is
- * per tool window: <body data-view="commit|history|maven"> selects <view>.css, then common.js and <view>.js
- * (in that order, from this file's directory). The view script finds its helpers on window.ideaKit. */
+ * per tool window: <body data-view="commit|history|maven"> selects <view>.css, then tooltip.js, common.js and
+ * <view>.js (in that order, from this file's directory). The view script finds its helpers on window.ideaKit. */
 (() => {
   'use strict';
   const base = document.currentScript.src;
@@ -12,7 +12,7 @@
   stylesheet.href = url(`${kind}.css`);
   document.head.append(stylesheet);
   /* async=false keeps classic scripts in insertion order, and they wait for the stylesheet above. */
-  for (const file of ['common.js', ...(kind === 'history' ? ['logGraph.js', 'logFiles.js'] : []), `${kind}.js`]) {
+  for (const file of ['tooltip.js', 'common.js', ...(kind === 'history' ? ['logGraph.js', 'logFiles.js'] : []), `${kind}.js`]) {
     const script = document.createElement('script');
     script.src = url(file);
     script.async = false;

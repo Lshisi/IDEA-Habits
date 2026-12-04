@@ -10,7 +10,8 @@ import { patchFiles, repoPatch } from './shelfPatch';
 export const FILE_ACTIONS = [
   'commit', 'annotate', 'diff', 'diffNewTab', 'open', 'compareRevision', 'compareBranch', 'history', 'currentRevision',
   'rollback', 'delete', 'createPatch', 'copyPatch', 'shelve', 'refresh',
-  'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'resetHead', 'stash', 'unstash', 'remotes', 'resolve', 'markResolved'
+  'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'resetHead', 'stash', 'unstash', 'remotes', 'resolve', 'markResolved',
+  'acceptYours', 'acceptTheirs'
 ] as const;
 export type FileAction = typeof FILE_ACTIONS[number];
 
@@ -69,6 +70,13 @@ export class FileMenu {
     }
     if (action === 'markResolved') {
       for (const group of groups) await this.hooks.finish([group.repo], await this.operations.markResolved(group.repo, group.files.map(file => file.path)));
+      return;
+    }
+    if (action === 'acceptYours' || action === 'acceptTheirs') {
+      for (const group of groups) {
+        const files = group.files.filter(file => file.conflict).map(file => file.path);
+        if (files.length) await this.hooks.finish([group.repo], await this.operations.accept(group.repo, files, action === 'acceptYours' ? 'ours' : 'theirs'));
+      }
       return;
     }
     if (['commit', 'rollback', 'shelve', 'stash', 'createPatch', 'copyPatch'].includes(action) && all.some(file => file.conflict)) {
@@ -203,8 +211,10 @@ export class FileMenu {
     const label = path.basename(file);
     if (!await this.git.inHead(repo, file)) { await info(`${label} 还没有提交，没有可比较的版本。`); return; }
     let revision: string | undefined;
+    /* A commit before a rename holds the file under its earlier name (git.ts log --follow). */
+    let revisionPath = file;
     if (kind === 'revision') {
-      const commits = await this.git.log(repo, '', 30, [file]);
+      const commits = await this.git.log(repo, '', 30, [file], undefined, undefined, undefined, true);
       if (!commits.length) { await info(`${label} 在当前分支上还没有提交。`); return; }
       const items: CommitPick[] = commits.map(commit => ({
         label: `$(${commit.parents.length ? 'git-commit' : 'git-branch'}) ${commit.hash.slice(0, 7)}  ${firstLine(commit.message)}`,
@@ -213,7 +223,7 @@ export class FileMenu {
       const picked = await vscode.window.showQuickPick(items, {
         title: `与修订比较 · ${label}`, placeHolder: '选择要与当前文件比较的修订', matchOnDescription: true
       });
-      if (picked?.commit) revision = picked.commit.hash;
+      if (picked?.commit?.followedPath) { revision = picked.commit.hash; revisionPath = picked.commit.followedPath; }
     } else {
       const picked = await this.pickBranch(repo, `与分支或标签比较 · ${label}`, '选择要与当前文件比较的分支或标签', ['local', 'remote', 'tag']);
       if (picked && picked !== 'new') revision = picked.ref;
@@ -221,7 +231,7 @@ export class FileMenu {
     if (!revision) return;
     const uri = this.git.fileUri(repo, file);
     const short = kind === 'revision' ? revision.slice(0, 7) : revision.replace(/^refs\/(heads|remotes|tags)\//, '');
-    await this.hooks.openDiff({ left: this.api.toGitUri(uri, revision), right: await exists(uri) ? uri : emptyUri(file),
+    await this.hooks.openDiff({ left: this.api.toGitUri(this.git.fileUri(repo, revisionPath), revision), right: await exists(uri) ? uri : emptyUri(file),
       source: uri, title: `${label} · ${short} ↔ 当前文件` });
   }
 

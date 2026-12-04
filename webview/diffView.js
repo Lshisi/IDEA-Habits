@@ -15,18 +15,19 @@ const peer = name => name === 'left' ? 'right' : 'left';
 const svgNamespace = 'http://www.w3.org/2000/svg';
 const app = byId('app');
 const nonce = app.dataset.nonce;
+const saveKey = navigator.userAgentData.platform === 'macOS' ? '⌘S' : 'Ctrl+S';
 app.innerHTML = `<header class="diff-tools" aria-label="差异工具栏">
-  <button id="previous" class="tool-button" title="上一个差异 (Shift+F7)" aria-label="上一个差异"><span class="codicon codicon-arrow-up"></span></button>
-  <button id="next" class="tool-button" title="下一个差异 (F7)" aria-label="下一个差异"><span class="codicon codicon-arrow-down"></span></button>
-  <button id="source" class="tool-button" title="跳转到源文件 (F4)" aria-label="跳转到源文件" aria-keyshortcuts="F4"><span class="codicon codicon-edit"></span></button>
-  <button id="save" class="tool-button" title="保存当前文件 (Ctrl+S / ⌘S)" aria-label="保存当前文件"><span class="codicon codicon-save"></span></button>
+  <button id="previous" class="tool-button" data-tip="上一个差异" data-tip-key="⇧F7" aria-label="上一个差异"><span class="codicon codicon-arrow-up"></span></button>
+  <button id="next" class="tool-button" data-tip="下一个差异" data-tip-key="F7" aria-label="下一个差异"><span class="codicon codicon-arrow-down"></span></button>
+  <button id="source" class="tool-button" data-tip="跳转到源文件" data-tip-key="F4" aria-label="跳转到源文件" aria-keyshortcuts="F4"><span class="codicon codicon-edit"></span></button>
+  <button id="save" class="tool-button" data-tip="保存当前文件" data-tip-key="${saveKey}" aria-label="保存当前文件"><span class="codicon codicon-save"></span></button>
   <span class="toolbar-separator"></span>
   <select id="viewer" aria-label="对比视图"><option value="side">并排对比</option><option value="native">在 VS Code 对比编辑器中打开</option></select>
   <select id="spaces" aria-label="空白处理"><option value="keep">保留空白</option><option value="trim">忽略行首尾空白</option></select>
   <select id="highlight" aria-label="差异高亮"><option value="words">按词高亮</option><option value="lines">按行高亮</option></select>
-  <button id="sync" class="tool-button" title="同步滚动" aria-label="同步滚动"><span class="codicon codicon-link"></span></button>
+  <button id="sync" class="tool-button" data-tip="同步滚动" aria-label="同步滚动"><span class="codicon codicon-link"></span></button>
   <span class="toolbar-spacer"></span><output id="count"></output></header>
-  <div class="diff-labels"><div id="label-left"></div><div><label id="include" hidden title="包含整个文件"><input type="checkbox" id="include-file" aria-label="包含整个文件"></label><div id="label-right"></div></div></div>
+  <div class="diff-labels"><div id="label-left"></div><div><label id="include" hidden data-tip="包含整个文件"><input type="checkbox" id="include-file" aria-label="包含整个文件"></label><div id="label-right"></div></div></div>
   <div class="diff-body" id="body">
     <div class="diff-editor" id="editor-left"></div><div class="numbers" id="numbers-left"><div></div></div>
     <svg id="divider" aria-hidden="true"></svg>
@@ -34,6 +35,8 @@ app.innerHTML = `<header class="diff-tools" aria-label="差异工具栏">
     <div id="overview" role="group" aria-label="整份文件的差异"></div>
   </div><div class="diff-notice" id="notice" role="status">正在读取版本…</div>
   <div class="edit-status" id="edit-status" role="status" hidden><span id="edit-message"></span><button id="retry-edit">重新同步</button></div>`;
+/* Greyed-out toolbar buttons still explain themselves (tooltip.js); the handlers are attached further down. */
+for (const id of ['previous', 'next', 'source', 'save', 'sync']) window.ideaTip.actionable(byId(id));
 
 const presentation = StateEffect.define();
 const panes = Object.fromEntries(names.map(name => {
@@ -191,10 +194,10 @@ function renderNumbers(name) {
         const checked = inclusion.included ? inclusion.included.includes(sourceIndex) : inclusion.selected;
         if (name === 'right') {
           const box = document.createElement('input'); box.type = 'checkbox'; box.checked = checked; box.disabled = !inclusion.enabled || !snapshotCurrent();
-          box.title = `包含第 ${hunk + 1} 处改动`; box.setAttribute('aria-label', box.title);
+          number.dataset.tip = `包含第 ${hunk + 1} 处改动`; box.setAttribute('aria-label', number.dataset.tip);
           box.onchange = () => inclusion.chunks ? post('includeHunk', { index: sourceIndex, checked: box.checked }) : post('includeFile', { selected: box.checked }); number.append(box);
         } else if (inclusion.chunks && !version.right.empty) {
-          const restore = document.createElement('button'); restore.className = 'restore-hunk'; restore.title = '用左侧版本还原此处'; restore.setAttribute('aria-label', restore.title);
+          const restore = window.ideaTip.actionable(document.createElement('button')); restore.className = 'restore-hunk'; restore.dataset.tip = '用左侧版本还原此处'; restore.setAttribute('aria-label', restore.dataset.tip);
           restore.disabled = !inclusion.enabled || !snapshotCurrent(); restore.onclick = () => post('revertHunk', { index: sourceIndex }); number.prepend(restore);
         }
       }
@@ -227,8 +230,8 @@ function renderOverview() {
     const lines = last === first + 1 ? `${last}` : `${first + 1}–${last}`;
     const marker = document.createElement('button'); marker.type = 'button'; marker.className = `overview-marker ${block.kind}`;
     marker.style.setProperty('--start', `${start / length * 100}%`); marker.style.height = `${(end - start) / length * 100}%`;
-    marker.title = `第 ${index + 1} 处差异，${labels[block.kind]}${block.kind === 'delete' ? '左侧' : '右侧'}第 ${lines} 行`;
-    marker.setAttribute('aria-label', marker.title); marker.onclick = () => jump(index); markers.append(marker);
+    marker.dataset.tip = `第 ${index + 1} 处差异，${labels[block.kind]}${block.kind === 'delete' ? '左侧' : '右侧'}第 ${lines} 行`;
+    marker.setAttribute('aria-label', marker.dataset.tip); marker.onclick = () => jump(index); markers.append(marker);
   });
   byId('overview').replaceChildren(markers);
 }
@@ -246,10 +249,10 @@ function labels() {
   names.forEach(name => {
     const side = version[name]; const label = byId(`label-${name}`); const path = document.createElement('span'); path.textContent = side.path;
     const locked = name === 'left' || !editor; label.replaceChildren();
-    if (locked) { const lock = document.createElement('i'); lock.className = 'codicon codicon-lock-small'; lock.title = '只读修订'; label.append(lock); }
+    if (locked) { const lock = document.createElement('i'); lock.className = 'codicon codicon-lock-small'; lock.dataset.tip = '只读修订'; label.append(lock); }
     const dirty = name === 'right' && (side.dirty || pendingEdits().length); label.append(side.label + (dirty ? ' ●' : ''));
     if (name === 'left' || !editor) label.append(path);
-    label.title = side.path + (locked ? ' · 只读' : ' · 可直接编辑，Ctrl+S / ⌘S 保存');
+    label.dataset.tip = side.path + (locked ? ' · 只读' : ` · 可直接编辑，${saveKey} 保存`);
     if (side.text && !side.text.endsWith('\n')) { const eol = document.createElement('small'); eol.textContent = '末尾无换行'; label.append(eol); }
   });
 }

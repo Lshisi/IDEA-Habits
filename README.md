@@ -21,11 +21,14 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 ### Commit tool window — ⌘K
 
 - Changelist / `Unversioned Files` → repository → file, with checkboxes at every level across the workspace. Create, rename and delete lists, move files, choose the default list, and keep a separate commit message for each list.
+- Click a changelist's title (or press Enter on it) to make it the active list; the message area switches to that list's message and the active title is bold.
 - Shift-click or Shift+Up/Down selects a range; Cmd/Ctrl-click toggles rows and Cmd/Ctrl+A selects all. Right-clicking inside the selection keeps it intact for batch commit, rollback, shelve, stash, stage, ignore, delete and patch actions. Space toggles inclusion, Shift+F10 opens the menu, and Cmd/Ctrl+C copies selected paths.
 - Highlighted rows and commit checkboxes are independent. Context menus act on highlighted files; the footer's Commit buttons act on checked changes.
 - One message, one click: each repository gets its own commit. Unselected files are left exactly as they are.
-- Commit, Commit and Push, Amend, recent messages. Click a file to open its diff.
-- Switch between `Commit` and `Shelf` using the text buttons in the native view title bar, with the current page highlighted. The panel starts directly with the action toolbar. The Commit toolbar includes Refresh, Rollback, Shelve Silently, Fetch, Update Project, Push, New Changelist and view options. Open Git Stash from the title bar's `…` menu.
+- Commit, Commit and Push, Amend, recent messages. Click a file to open its diff; Cmd/Ctrl+D opens the diff of the highlighted or checked file.
+- Checking **Amend** (⌥⌃M / Ctrl+Alt+M) fills the message area with the message of the commit being replaced; unchecking it or switching lists brings the list's own message back. Amend applies to the single repository whose files are checked; its tooltip names the commit.
+- Without a Git repository the Commit window offers **Initialize Repository** and **Clone…**.
+- Switch between `Commit` and `Shelf` using the text buttons in the native view title bar, with the current page highlighted. The panel starts directly with the action toolbar. The Commit toolbar includes Refresh, Rollback, Shelve Silently, Fetch, Update Project, Push, New Changelist and view options. Open Git Stash from the title bar's `…` menu. Hovering an icon shows an IDEA-style tooltip with its name and shortcut after 0.5 s, including on greyed-out buttons.
 - The native `…` menu, toolbar and file menus share Git operations. Project actions explicitly choose their repositories, independently of the log filter. Network operations use VS Code Git's authentication.
 - Shelve Silently uses highlighted files or groups, then checked files when no rows are highlighted, and saves an IDEA changelist in each repository’s `.idea/shelf`. Expand a list to diff or unshelve individual files. The context menu supports rename, recycle, restore, patch import and export. Use **Import Patch** for standalone `.patch` files.
 - Stash is `git stash`: create (with untracked files, or only the checked files), apply, pop, drop; expand a list to diff each file.
@@ -33,26 +36,30 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 ### Git Log — ⌘9
 
 - The Git log includes a searchable branch tree, commit graph and filters. Local `master` / `main` branches stay first with a filled yellow tag. Checked-out branches have an outlined yellow tag, followed by favourites and ordinary entries within each folder.
+- The `Recent` group at the top of the branch tree lists the last five local branches checked out in each repository, newest first.
+- Cmd/Ctrl+F goes to a hash, branch or tag: pick one from the list or type a hash or a revision such as `HEAD~3`. On a commit row, → goes to its parent and ← to its child, loading more pages when the target is not loaded yet.
 - Scroll horizontally inside the branch tree to see long names and repository lists without widening the pane or moving the commit table.
-- The log shows repository colors, author, commit graph, subject, refs and date. Merge edges follow each repository’s parents. The detail pane groups changed files into compact directories and supports Expand All and Collapse All. Click a file to open its diff.
+- The log shows repository colors, author, commit graph, subject, refs and date. Merge edges follow each repository’s parents; hovering a row shows the message body, author, date and hash. The detail pane groups changed files into compact directories and supports Expand All and Collapse All. Click a file to open its diff; right-click it for Show Diff with Local, Jump to Source, Show History up to that commit, open or annotate the file at that revision, apply or revert its change, get that version, create a patch, Reveal in Finder / Open in File Manager and Copy Path.
 - Click a branch to select it. Double-click or press Enter to filter the log to that branch. Use Checkout to switch the working tree.
 - Local branches show incoming (`↙`) and outgoing (`↗`) counts relative to the last fetched upstream. Fetch reports changes per repository and remote. Cancel stops subsequent requests after the current request finishes. Refresh only rereads local data.
 - The right-hand `Git Stat` status bar item shows the total changed-file count (`Δ`) and ahead/behind counts, with per-repository details on hover. Click to refresh local status, fetch all repositories or update the project. Select a repository for its actions, or use its inline Fetch button. The menu uses VS Code's native Quick Pick and Back button. `no upstream` means the current branch does not track an upstream branch.
 - Update Project fetches once, then merges or rebases using remembered preferences. Local changes can be stashed, kept through unresolved conflicts, and restored after continuing or aborting. Updating a non-checked-out branch remains fast-forward only.
-- Push opens a shared review window with editable remote targets, outgoing commits, file diffs and per-repository results. Push non-current local branches too; rejected pushes of the current branch can merge or rebase and retry.
-- Branch actions include smart checkout, handling existing local branches, real working-tree comparisons, new branch, rebase, merge, rename and delete. A partially failed multi-repository checkout offers to restore successful repositories' previous branches.
-- Text, author and date filters query the full selected history before pagination. Commit menus include cherry-pick, revert, new branch, checkout and reset, alongside copying hash or message.
-- Running Git tasks show progress in the native notification and Git Stat status bar. Commit and Log reserve their operation rows for conflicts and recovery: open the merge editor, mark resolved, continue, skip or abort, and restore saved local changes. A stash that conflicts while restoring remains available for inspection.
+- Push opens a shared review window with editable remote targets, set-upstream and push-tags options, outgoing commits (body on hover), file diffs and per-repository results. Push non-current local branches too; rejected pushes of the current branch can merge or rebase and retry, or force-push with `--force-with-lease` when VS Code allows it (`git.allowForcePush`).
+- Branch actions include smart checkout, handling existing local branches, real working-tree comparisons, new branch, update, push, rebase, merge, rename, set or unset upstream and delete. A partially failed multi-repository checkout offers to restore successful repositories' previous branches.
+- Text, author and date filters query the full selected history before pagination. Commit menus include cherry-pick, revert, new branch, checkout, reset and create patch, alongside copying hash or message and going to the parent or child commit.
+- Running Git tasks show progress in the native notification and Git Stat status bar. Commit and Log reserve their operation rows for conflicts and recovery: open the merge editor, accept yours or theirs (sides swap during a rebase), mark resolved, undo resolution with Revert Resolved (`git checkout -m`), then continue, skip or abort and restore saved local changes. A stash that conflicts while restoring remains available for inspection.
+- The Commit window's `…` menu applies a patch from a file or the clipboard (`git apply`; nothing changes unless the whole patch fits).
 
 <p><img src="docs/branch-menu.png" width="620" alt="Branch context menu"></p>
 
 ### File context menus and diffs
 
-- Files in the Commit window, Explorer and editor share a `Git` submenu in the native VS Code context menu. Commit also offers Rollback, Shelve Changes, patch actions, Show Diff, Show Diff in New Tab and Jump to Source.
+- Files in the Commit window, Explorer and editor share a `Git` submenu in the native VS Code context menu. Commit also offers Rollback, Shelve Changes, patch actions, Show Diff, Show Diff in New Tab, Jump to Source and Reveal in Finder (Open in File Manager on Windows and Linux); the shelf and stash file menus offer the same.
 - Historical diffs are read-only. In a working-tree diff, use the gutter checkboxes to include individual changes to a tracked text file in the commit. The arrow restores that change from the left side. Additions, deletions and binary changes can be selected as whole files.
 - In a working-file comparison, the left revision is read-only and the right current file is directly editable, with IME input, word/range selection, clipboard operations, undo/redo, indentation and search. Changes synchronize with the VS Code document. Cmd/Ctrl+S or the Save button writes the file; changes made in the source editor synchronize back.
 - The side-by-side diff uses the editor’s syntax theme, independent line numbers and optional synchronized scrolling. F7 and Shift+F7 navigate between changes. Press F4 or the toolbar button to open the corresponding location in the working-tree source, including from a historical diff. Double-click selects text.
 - Compare with revision / branch or tag opens the picked version against the working file in the shared diff tab; Show History narrows the Git Log to that file, with a `File: <name>` filter chip in its toolbar (× lifts it).
+- File history follows renames: commits before a rename are listed under the name the file had then. **Show All Affected Files** in the file menu expands the whole commit.
 - See [Git behavior references](docs/git-behavior.md) for the IDEA source and GitToolBox status-bar references.
 
 ### Maven tool window
@@ -87,6 +94,10 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 |---|---|---|
 | Commit tool window | ⌘K | Ctrl+K (not bound by default) |
 | Git Log | ⌘9 | Alt+9 |
+| Diff from the Commit window / Git Log | ⌘D | Ctrl+D |
+| Rollback (highlighted or checked files in Commit) | ⌥⌘Z | Ctrl+Alt+Z |
+| Amend commit | ⌥⌃M | Ctrl+Alt+M |
+| Go to hash / branch / tag in the Git Log | ⌘F | Ctrl+F |
 | Update Project | ⌘T | Ctrl+T |
 | Push | ⌘⇧K | Ctrl+Shift+K |
 | Go to source from a diff | F4 (fn+F4 on media keys) | F4 |
@@ -124,7 +135,7 @@ npm run package      # writes the VSIX and CHANGELOG.md to releases/v<version>/
 
 Before packaging a new version, write its GitHub Release notes in `docs/releases/v<version>.md`. The packager uses the version from `package.json` and copies those notes next to the VSIX. The root `CHANGELOG.md` remains the full Marketplace history; `dist/` holds only the extension runtime.
 
-Webviews are split per tool window: `media/ui.js` is only a loader that injects `<view>.css`, `common.js` (shared helpers on `window.ideaKit`) and `<view>.js` according to `<body data-view>`; Commit lives in `commit.js` / `commit.css`, Git Log in `history.js` / `history.css`, Maven in `maven.js` / `maven.css`.
+Webviews are split per tool window: `media/ui.js` is only a loader that injects `<view>.css`, `tooltip.js` (IDEA-style tooltips on `window.ideaTip`, also loaded by the diff view), `common.js` (shared helpers on `window.ideaKit`) and `<view>.js` according to `<body data-view>`; Commit lives in `commit.js` / `commit.css`, Git Log in `history.js` / `history.css`, Maven in `maven.js` / `maven.css`.
 
 ## 中文说明
 
