@@ -1,4 +1,5 @@
 /* Git log (bottom panel). Loaded by ui.js for body[data-view="history"]. */
+body[data-view="history"] { font-size: 12px; }
 .history-layout { display: flex; flex-direction: column; height: 100%; }
 .history-toolbar, .detail-toolbar { display: flex; align-items: center; gap: 3px; flex: 0 0 30px; padding: 1px 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
 .history-toolbar > * { flex-shrink: 0; }

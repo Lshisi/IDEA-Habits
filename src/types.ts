@@ -122,6 +122,13 @@ export interface StashEntry {
 
 export type UpdateMode = 'merge' | 'rebase' | 'fetch';
 
+export interface LogFilter {
+  text: string;
+  author: string;
+  since: number;
+  matchCase: boolean;
+}
+
 export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
 export interface PendingLocalChanges {
   stash: string;

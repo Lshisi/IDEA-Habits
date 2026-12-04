@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
-import { Branch, BranchPushTarget, Change, Commit, GitApi, GitOperation, HistoryDetail, HistoryFile, NativeRepository, RepoState, StashEntry } from './types';
+import { Branch, BranchPushTarget, Change, Commit, GitApi, GitOperation, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RepoState, StashEntry } from './types';
 
 export const ALL_BRANCHES = '*';
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -223,25 +223,74 @@ export class GitClient {
   }
 
   /* paths: IDEA "Show History" of one file; the log then lists only the commits touching them. */
-  async log(repo: NativeRepository, scope: string, limit: number, paths?: string[]): Promise<Commit[]> {
-    if (!repo.state.HEAD?.commit) return [];
-    const args = ['log', '--date-order', '--parents', `--max-count=${limit}`, '--decorate=full', '--decorate-refs-exclude=refs/remotes/*/HEAD', '-z',
-      '--format=%H%x00%P%x00%an%x00%ct%x00%D%x00%s'];
+  async log(repo: NativeRepository, scope: string, limit: number, paths?: string[], filter?: LogFilter,
+    token?: vscode.CancellationToken, excludeRemote?: string): Promise<Commit[]> {
+    if (!repo.state.HEAD?.commit && !scope) return [];
+    const args = ['log', '--date-order', '--parents', '--decorate=full', '--decorate-refs-exclude=refs/remotes/*/HEAD', '-z',
+      '--format=%H%x00%P%x00%aN%x00%ct%x00%D%x00%B'];
+    if (!filter?.text && !filter?.author && !filter?.since) args.push(`--max-count=${limit}`);
     const pathspec = ['--', ...(paths?.length ? paths : [])];
-    if (scope === ALL_BRANCHES) args.push('--all', ...pathspec);
-    else if (scope) args.push('--end-of-options', scope, ...pathspec);
-    else args.push('HEAD', ...pathspec);
-    const chunks = (await this.run(repo, args)).split('\0');
-    const commits: Commit[] = [];
-    for (let i = 0; i + 5 < chunks.length; i += 6) {
-      const [hash, parents, author, time, refs, message] = chunks.slice(i, i + 6);
-      commits.push({
-        key: JSON.stringify([repo.rootUri.toString(), hash]), repoId: repo.rootUri.toString(),
-        repoName: path.basename(repo.rootUri.fsPath), hash,
-        parents: parents ? parents.split(' ') : [], merge: parents.includes(' '), author, time: Number(time), refs, message
+    if (excludeRemote) args.push('--not', `--remotes=${excludeRemote}`, '--not');
+    if (scope === ALL_BRANCHES) args.push('--all');
+    else args.push('--end-of-options', scope || 'HEAD');
+    args.push(...pathspec);
+    if (token?.isCancellationRequested) throw new vscode.CancellationError();
+    const needle = filter?.matchCase ? filter.text : filter?.text.toLocaleLowerCase();
+    // Filter the stream before counting a page, so old matching commits do not depend on loaded UI rows.
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.api.git.path, ['--literal-pathspecs', ...args], {
+        cwd: repo.rootUri.fsPath, shell: false, windowsHide: true,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }
       });
-    }
-    return commits;
+      child.stdout.setEncoding('utf8');
+      const commits: Commit[] = [];
+      const errors: Buffer[] = [];
+      let pending = '';
+      let fields: string[] = [];
+      let complete = false;
+      let resultBytes = 0;
+      let readFailure: Error | undefined;
+      const cancellation = token?.onCancellationRequested(() => child.kill());
+      child.stdout.on('data', (chunk: string) => {
+        if (complete || readFailure) return;
+        pending += chunk;
+        if (Buffer.byteLength(pending, 'utf8') > 32 * 1024 * 1024) {
+          readFailure = new Error('单条 Git 日志超过 32 MiB，无法读取。'); child.kill(); return;
+        }
+        let end: number;
+        while ((end = pending.indexOf('\0')) >= 0) {
+          fields.push(pending.slice(0, end)); pending = pending.slice(end + 1);
+          if (fields.length !== 6) continue;
+          const [hash, parents, author, time, refs, body] = fields; fields = [];
+          if (filter?.author && author !== filter.author || filter?.since && Number(time) < filter.since) continue;
+          const text = `${body} ${hash} ${author} ${refs}`;
+          if (needle && !(filter?.matchCase ? text : text.toLocaleLowerCase()).includes(needle)) continue;
+          const message = body.split('\n')[0];
+          resultBytes += Buffer.byteLength(`${hash}${parents}${author}${refs}${message}`, 'utf8');
+          if (resultBytes > 32 * 1024 * 1024) { readFailure = new Error('Git 日志结果超过 32 MiB，请缩小查询范围。'); child.kill(); break; }
+          commits.push({ key: JSON.stringify([repo.rootUri.toString(), hash]), repoId: repo.rootUri.toString(),
+            repoName: path.basename(repo.rootUri.fsPath), hash, parents: parents ? parents.split(' ') : [],
+            merge: parents.includes(' '), author, time: Number(time), refs, message });
+          if (commits.length >= limit) { complete = true; child.kill(); break; }
+        }
+      });
+      child.stderr.on('data', (chunk: Buffer) => errors.push(chunk));
+      child.on('error', error => { cancellation?.dispose(); reject(error); });
+      child.on('close', code => {
+        cancellation?.dispose();
+        if (token?.isCancellationRequested) reject(new vscode.CancellationError());
+        else if (readFailure) reject(readFailure);
+        else if (!complete && code !== 0) reject(new Error(redact(Buffer.concat(errors).toString('utf8').trim() || '读取 Git 日志失败。')));
+        else resolve(commits);
+      });
+      child.stdin.end();
+    });
+  }
+
+  async authors(repo: NativeRepository, scope: string, paths?: string[]): Promise<string[]> {
+    if (!repo.state.HEAD?.commit && !scope) return [];
+    const args = ['shortlog', '-sn', ...(scope === ALL_BRANCHES ? ['--all'] : [scope || 'HEAD']), '--', ...(paths ?? [])];
+    return (await this.run(repo, args)).split('\n').filter(Boolean).map(line => line.replace(/^\s*\d+\s+/, ''));
   }
 
   async detail(repo: NativeRepository, commit: Commit): Promise<HistoryDetail> {

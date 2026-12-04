@@ -12,7 +12,7 @@ import { MavenTools } from './maven';
 import { MavenView } from './mavenTree';
 import { BranchAction, GitActions, RefRepo } from './actions';
 import { ChangeGroup, FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
-import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, NativeRepository, RepoState, ShelvedChangeList, StashEntry } from './types';
+import { Branch, Change, Commit, GitApi, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RepoState, ShelvedChangeList, StashEntry } from './types';
 import { GitOperations } from './gitOperations';
 
 type ViewKind = 'commit' | 'history';
@@ -97,7 +97,9 @@ class Controller implements vscode.Disposable {
   private readonly selected = new Set<string>();
   private readonly partials = new Map<string, PartialFile>();
   private readonly branchLists = new Map<string, Promise<Branch[]>>();
-  private readonly logPages = new Map<string, Map<string, Promise<Commit[]>>>();
+  private readonly logPages = new Map<string, Map<string, Commit[]>>();
+  private readonly authorLists = new Map<string, Map<string, Promise<string[]>>>();
+  private logCancellation?: vscode.CancellationTokenSource;
   private sentBranches?: Promise<Branch[]>[];
   private readonly bufferedEdits = new Map<vscode.TextDocument, BufferedEdit>();
   private readonly saveRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -113,6 +115,7 @@ class Controller implements vscode.Disposable {
   private historyPath = '';
   private historyLimit = HISTORY_PAGE_SIZE;
   private historyRequest = 0;
+  private historyFilter: LogFilter = { text: '', author: '', since: 0, matchCase: false };
   private detailRequest = 0;
   private commits: Commit[] = [];
   private branches: Branch[] = [];
@@ -339,6 +342,7 @@ class Controller implements vscode.Disposable {
     this.states.delete(id);
     this.branchLists.delete(id);
     this.logPages.delete(id);
+    this.authorLists.delete(id);
     this.operations.remove(repo);
     if (this.historyRepo === id) { this.historyRepo = ''; }
     this.pruneSelection();
@@ -411,7 +415,7 @@ class Controller implements vscode.Disposable {
     this.sendChanges();
   }
 
-  private invalidateHistory(id: string): void { this.branchLists.delete(id); this.logPages.delete(id); }
+  private invalidateHistory(id: string): void { this.branchLists.delete(id); this.logPages.delete(id); this.authorLists.delete(id); }
 
   private async refreshAll(): Promise<void> { await Promise.all([...this.repos.values()].map(repo => this.refreshRepo(repo))); }
 
@@ -474,7 +478,10 @@ class Controller implements vscode.Disposable {
   private async loadHistory(force = false): Promise<void> {
     if (!this.historyView.view?.visible) return;
     const request = ++this.historyRequest;
+    this.logCancellation?.cancel(); this.logCancellation?.dispose();
+    const cancellation = this.logCancellation = new vscode.CancellationTokenSource();
     const { historyRef: ref, historyPath: file, historyLimit: limit } = this;
+    const filter = { ...this.historyFilter };
     this.historyView.describe('Log', this.historyPath ? `${this.scopeLabel()} · ${path.basename(this.historyPath)}` : this.scopeLabel());
     this.historyView.post({ type: 'historyBusy', busy: true });
     try {
@@ -491,21 +498,28 @@ class Controller implements vscode.Disposable {
       });
       const perRepo = await Promise.all(repos.map(async ([id, repo], index) => {
         const branches = await sources[index];
-        if (request !== this.historyRequest) return { commits: [], hasMore: false, branches };
+        if (request !== this.historyRequest) return { commits: [], hasMore: false, branches, authors: [] };
         const inScope = !ref || ref === ALL_BRANCHES || branches.some(branch => branch.ref === ref);
-        if (!inScope) return { commits: [], hasMore: false, branches };
-        const pages = this.logPages.get(id) ?? new Map<string, Promise<Commit[]>>();
-        this.logPages.set(id, pages);
-        const key = JSON.stringify([ref, file, limit]);
-        let pending = pages.get(key);
-        if (!pending) {
-          pending = this.git.log(repo, ref, limit + 1, file ? [file] : undefined);
-          if (pages.size >= 12) pages.delete(pages.keys().next().value!);
-          pages.set(key, pending);
-          void pending.catch(() => { if (pages.get(key) === pending) pages.delete(key); });
+        if (!inScope) return { commits: [], hasMore: false, branches, authors: [] };
+        const authors = this.authorLists.get(id) ?? new Map<string, Promise<string[]>>();
+        this.authorLists.set(id, authors);
+        const authorKey = JSON.stringify([ref, file]);
+        let authorSource = authors.get(authorKey);
+        if (!authorSource) {
+          authorSource = this.git.authors(repo, ref, file ? [file] : undefined);
+          authors.set(authorKey, authorSource);
+          void authorSource.catch(() => authors.delete(authorKey));
         }
-        const page = await pending;
-        return { commits: page.slice(0, limit), hasMore: page.length > limit, branches };
+        const pages = this.logPages.get(id) ?? new Map<string, Commit[]>();
+        this.logPages.set(id, pages);
+        const key = JSON.stringify([ref, file, limit, filter]);
+        let page = pages.get(key);
+        if (!page) {
+          page = await this.git.log(repo, ref, limit + 1, file ? [file] : undefined, filter, cancellation.token);
+          if (pages.size >= 12) pages.delete(pages.keys().next().value!);
+          pages.set(key, page);
+        }
+        return { commits: page.slice(0, limit), hasMore: page.length > limit, branches, authors: await authorSource };
       }));
       if (request !== this.historyRequest || this.disposed) return;
       this.commits = mergeLogs(perRepo.map(repo => repo.commits));
@@ -517,10 +531,11 @@ class Controller implements vscode.Disposable {
       this.historyView.post({
         type: 'history', commits: this.commits, ...(changed ? { branches: this.branches } : {}),
         repos: [...this.states.values()].map(({ id, name, branch }) => ({ id, name, branch })),
-        repoId: this.historyRepo, ref: this.historyRef, path: this.historyPath, hasMore: perRepo.some(group => group.hasMore), columns: this.historyColumns, favorites: this.favorites
+        repoId: this.historyRepo, ref: this.historyRef, path: this.historyPath, hasMore: perRepo.some(group => group.hasMore), columns: this.historyColumns, favorites: this.favorites,
+        filter, authors: [...new Set(perRepo.flatMap(group => group.authors))].sort(), operations: this.operations.snapshot, operationBusy: this.busy
       });
     } catch (error) {
-      if (request === this.historyRequest) this.historyView.post({ type: 'historyError', message: errorText(error) });
+      if (request === this.historyRequest && !(error instanceof vscode.CancellationError)) this.historyView.post({ type: 'historyError', message: errorText(error) });
     } finally {
       if (request === this.historyRequest) this.historyView.post({ type: 'historyBusy', busy: false });
     }
@@ -557,7 +572,7 @@ class Controller implements vscode.Disposable {
     const labels = { local: '本地分支', remote: '远程分支', tag: '标签' };
     for (const kind of order) {
       const rank = (ref: string, current: boolean) => {
-        if (ref === 'refs/heads/master') return 0;
+        if (/^refs\/heads\/(master|main)$/.test(ref)) return 0;
         if (current) return 1;
         const name = ref.replace(/^refs\/(heads|remotes|tags)\//, '');
         return this.favorites.includes(`${kind}:${name}`) ? 2 : 3;
@@ -569,7 +584,7 @@ class Controller implements vscode.Disposable {
       for (const [ref, entry] of entries) {
         const name = ref.replace(/^refs\/(heads|remotes|tags)\//, '');
         items.push({
-          label: `${entry.current || ref === 'refs/heads/master' ? '$(tag)' : icons[kind]} ${name}${entry.current ? '  (当前)' : ''}`,
+          label: `${entry.current || /^refs\/heads\/(master|main)$/.test(ref) ? '$(tag)' : icons[kind]} ${name}${entry.current ? '  (当前)' : ''}`,
           description: entry.repos.join('、'), ref
         });
       }
@@ -657,8 +672,28 @@ class Controller implements vscode.Disposable {
     const commit = this.commits.find(item => item.key === data.key);
     const repo = commit && this.repos.get(commit.repoId);
     if (!commit || !repo) throw new Error('请先选中一条提交。');
-    const notice = data.action === 'reset' ? await this.actions.resetTo(commit, repo) :
-      data.action === 'checkout' ? await this.actions.checkoutRevision(commit, repo) : undefined;
+    let notice: string | undefined;
+    if (data.action === 'reset') notice = await this.actions.resetTo(commit, repo);
+    else if (data.action === 'checkout') notice = await this.actions.checkoutRevision(commit, repo);
+    else if (data.action === 'cherry-pick' || data.action === 'revert') {
+      const action = data.action;
+      let parent: string[] = [];
+      if (commit.merge) {
+        const selected = await vscode.window.showQuickPick(commit.parents.map((hash, index) => ({ label: `父提交 ${index + 1} · ${hash.slice(0, 8)}`, value: String(index + 1) })),
+          { title: '选择合并提交的主线父提交' });
+        if (!selected) return;
+        parent = ['-m', selected.value];
+      }
+      if (await vscode.window.showWarningMessage(`${action === 'revert' ? '还原' : '拣选'}提交 ${commit.hash.slice(0, 8)}？`,
+        { modal: true, detail: `${repoName(repo)}\n${commit.message}` }, '执行') !== '执行') return;
+      notice = await this.operations.each(action === 'revert' ? '还原提交' : '拣选提交', [repo], async repo => {
+        await this.operations.preserve(repo, action, () => this.git.run(repo, [action, '--no-edit', ...parent, commit.hash], undefined, false, { GIT_EDITOR: 'true' }).then(() => undefined));
+        return `已${action === 'revert' ? '还原' : '拣选'} ${commit.hash.slice(0, 8)}`;
+      });
+    } else if (data.action === 'newBranch') {
+      notice = await this.actions.branch('newBranch', [{ repo, branch: { ref: commit.hash, name: commit.hash.slice(0, 8), commit: commit.hash,
+        current: false, kind: 'tag', repoId: commit.repoId, repoName: commit.repoName } }]);
+    }
     await this.finishGitAction([repo], notice);
   }
 
@@ -1135,6 +1170,13 @@ class Controller implements vscode.Disposable {
         await this.context.workspaceState.update('historyColumns', this.historyColumns);
         break;
       }
+      case 'historyFilter': {
+        if (kind !== 'history' || typeof data.text !== 'string' || typeof data.author !== 'string' || typeof data.matchCase !== 'boolean' ||
+          typeof data.since !== 'number' || !Number.isFinite(data.since) || data.since < 0) return;
+        this.historyFilter = { text: data.text.trim(), author: data.author, since: data.since, matchCase: data.matchCase };
+        this.historyLimit = HISTORY_PAGE_SIZE;
+        await this.loadHistory(); break;
+      }
       case 'historyScope': {
         if (typeof data.repoId !== 'string' || typeof data.ref !== 'string') return;
         if (data.repoId && !this.repos.has(data.repoId)) return;
@@ -1167,6 +1209,7 @@ class Controller implements vscode.Disposable {
     for (const timer of this.saveRefreshTimers.values()) clearTimeout(timer);
     this.saveRefreshTimers.clear();
     this.diff.dispose();
+    this.logCancellation?.cancel(); this.logCancellation?.dispose();
     if (this.logTimer) clearTimeout(this.logTimer);
     for (const subscription of this.subscriptions.values()) subscription.dispose();
   }

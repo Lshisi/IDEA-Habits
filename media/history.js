@@ -10,7 +10,7 @@
   const COLUMNS_DEFAULT = { tree: null, detail: null };
   let columns = { ...COLUMNS_DEFAULT, ...(saved.columns || {}) };
   let columnsChosen = false;
-  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], operations: [], busy: false, operationBusy: false };
+  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], authors: [], operations: [], busy: false, operationBusy: false };
   let compare = null;
   let activeCommit = '';
   let detail = null;
@@ -26,6 +26,7 @@
   let matchCase = false;
   let favoritesOnly = false;
   let branchQuery = '';
+  let filterTimer;
   const persistFolders = () => persist({ closedFolders: [...closedFolders], openedGroups: [...openedGroups], columns });
 
   function applyColumns() {
@@ -106,13 +107,13 @@
       matchCase = !matchCase;
       event.currentTarget.classList.toggle('checked', matchCase);
       event.currentTarget.setAttribute('aria-pressed', String(matchCase));
-      renderLog();
+      requestFilter();
     });
     byId('branch-filter').addEventListener('input', event => { branchQuery = event.target.value.trim(); renderTree(); });
     byId('repository-filter').addEventListener('change', event => send('historyScope', { repoId: event.target.value, ref: history.ref }));
-    byId('author-filter').addEventListener('change', event => { author = event.target.value; renderLog(); });
-    byId('date-filter').addEventListener('change', event => { dateRange = event.target.value; renderLog(); });
-    byId('log-search').addEventListener('input', () => renderLog());
+    byId('author-filter').addEventListener('change', event => { author = event.target.value; requestFilter(); });
+    byId('date-filter').addEventListener('change', event => { dateRange = event.target.value; requestFilter(); });
+    byId('log-search').addEventListener('input', () => { clearTimeout(filterTimer); filterTimer = setTimeout(requestFilter, 220); });
     byId('log-refresh').addEventListener('click', () => send('refresh'));
     byId('log-more').addEventListener('click', loadMore);
     byId('branch-chip').addEventListener('click', event => {
@@ -133,6 +134,12 @@
     renderDetail();
   }
 
+  function requestFilter() {
+    clearTimeout(filterTimer);
+    const since = { today: new Date().setHours(0, 0, 0, 0), '7d': Date.now() - 7 * 864e5, '30d': Date.now() - 30 * 864e5 }[dateRange] || 0;
+    byId('log-scroll').scrollTop = 0;
+    send('historyFilter', { text: byId('log-search').value, author, since: Math.floor(since / 1000), matchCase });
+  }
 
   function operationState() {
     renderOperations(byId('log-operations'), history.operations, history.operationBusy);
@@ -265,7 +272,7 @@
     return section;
   }
 
-  const localMaster = leaf => leaf.ref === 'refs/heads/master';
+  const localMaster = leaf => /^refs\/heads\/(master|main)$/.test(leaf.ref);
 
   function branchRank(leaf) {
     if (localMaster(leaf)) return 0;
@@ -404,12 +411,11 @@
     repoSelect.replaceChildren(new Option('仓库: 全部', ''));
     for (const repo of history.repos) repoSelect.add(new Option(`仓库: ${repo.name}`, repo.id));
     repoSelect.value = history.repoId;
-    const authors = new Map();
-    for (const commit of history.commits) authors.set(commit.author, (authors.get(commit.author) || 0) + 1);
+    const authors = new Set(history.authors);
+    if (author) authors.add(author);
     const authorSelect = byId('author-filter');
     authorSelect.replaceChildren(new Option('用户: 全部', ''));
-    for (const name of [...authors.keys()].sort((a, b) => authors.get(b) - authors.get(a))) authorSelect.add(new Option(`用户: ${name}`, name));
-    if (!authors.has(author)) author = '';
+    for (const name of [...authors].sort()) authorSelect.add(new Option(`用户: ${name}`, name));
     authorSelect.value = author;
     byId('date-filter').value = dateRange;
     const tree = byId('branch-tree');
@@ -434,12 +440,7 @@
 
   function renderLog() {
     const query = byId('log-search').value.trim();
-    const needle = matchCase ? query : query.toLowerCase();
-    const since = { today: new Date().setHours(0, 0, 0, 0), '7d': Date.now() - 7 * 864e5, '30d': Date.now() - 30 * 864e5 }[dateRange] || 0;
-    const haystack = commit => `${commit.message} ${commit.hash} ${commit.author} ${commit.refs}`;
-    const commits = history.commits.filter(commit => (!needle ||
-      (matchCase ? haystack(commit) : haystack(commit).toLowerCase()).includes(needle)) &&
-      (!author || commit.author === author) && commit.time * 1000 >= since);
+    const commits = history.commits;
     logCommits = commits;
     logGraphs = window.ideaLogGraph.layout(history.commits, commits).rows;
     visibleRange = [];
@@ -510,8 +511,12 @@
           { label: '复制修订版本号', run: () => send('copyText', { text: commit.hash }) },
           { label: '复制提交说明', run: () => send('copyText', { text: commit.message }) },
           '-',
-          { label: '检出此修订版本…', run: () => send('commitAction', { action: 'checkout', key: commit.key }) },
-          { label: '将当前分支重置到这里…', danger: true, run: () => send('commitAction', { action: 'reset', key: commit.key }) }
+          { label: '拣选提交（Cherry-pick）…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'cherry-pick', key: commit.key }) },
+          { label: '还原提交（Revert）…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'revert', key: commit.key }) },
+          { label: '从此提交新建分支…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'newBranch', key: commit.key }) },
+          '-',
+          { label: '检出此修订版本…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'checkout', key: commit.key }) },
+          { label: '将当前分支重置到这里…', danger: true, disabled: history.operationBusy, run: () => send('commitAction', { action: 'reset', key: commit.key }) }
         ], event.clientX, event.clientY);
       });
       row.addEventListener('click', select);
@@ -636,6 +641,13 @@
     if (changedScope) { byId('log-scroll').scrollTop = 0; selectedRef = message.ref; }
     const treeChanged = !!message.branches || message.repoId !== history.repoId;
     history = { ...history, ...message, busy: false };
+    if (message.filter) {
+      author = message.filter.author;
+      matchCase = message.filter.matchCase;
+      byId('case-toggle').classList.toggle('checked', matchCase);
+      byId('case-toggle').setAttribute('aria-pressed', String(matchCase));
+      if (document.activeElement !== byId('log-search')) byId('log-search').value = message.filter.text;
+    }
     moreRequested = false;
     compare = null;
     if (!columnsChosen && message.columns) {
