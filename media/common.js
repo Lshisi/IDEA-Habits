@@ -187,8 +187,32 @@
   /* Call once the renderer is built and its handlers are registered: the extension host answers "ready" with data. */
   const ready = () => { requestAnimationFrame(reportRendered); send('ready'); };
 
+  function renderOperations(container, operations, busy) {
+    container.replaceChildren();
+    for (const state of operations || []) {
+      // Running tasks already have native progress; these rows are for recovery actions.
+      if (!state.operation && !state.pending && !state.conflicts) continue;
+      const row = element('div', 'git-operation');
+      const label = state.conflicts ? `${state.conflicts} 个冲突` : state.operation ? `${state.operation} 进行中` : '本地修改待恢复';
+      row.append(element('strong', '', state.repoName), element('span', 'git-operation-label', label));
+      const action = (label, action, disabled = false) => {
+        const node = button(label, label, () => send('operationAction', { repoId: state.repoId, action }), 'operation-button');
+        node.disabled = busy || disabled; row.append(node);
+      };
+      if (state.conflicts) action('解决冲突', 'resolve');
+      if (state.operation) {
+        action('继续', 'continue', !!state.conflicts);
+        if (state.operation !== 'merge') action('跳过', 'skip');
+        action('中止', 'abort');
+      } else if (state.pending) action(state.pending.phase === 'saved' ? '恢复本地修改' : '完成恢复', 'restore', !!state.conflicts);
+      if (state.pending && state.operation) row.append(element('span', 'muted', '操作前的本地修改已贮藏'));
+      container.append(row);
+    }
+    container.hidden = !container.children.length;
+  }
+
   window.ideaKit = {
     vscode, app, kind, saved, persist, send, on, element, byId, ideaIcon, button, checkbox, caret, splitPath, fileIcon,
-    statusClass, pad, formatDate, fullName, showMenu, closeMenu, closeMenus: closeMenu, rendered: reportRendered, ready
+    statusClass, pad, formatDate, fullName, showMenu, closeMenu, closeMenus: closeMenu, rendered: reportRendered, ready, renderOperations
   };
 })();

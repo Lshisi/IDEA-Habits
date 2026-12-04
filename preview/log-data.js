@@ -34,7 +34,7 @@ const files = [
   ['src/main/java/report/service/weekly/WeeklyReportService.java', 'M'], ['src/main/java/report/service/weekly/impl/WeeklyReportServiceImpl.java', 'M'],
   ['src/main/resources/mapper/ReportMapper.xml', 'M'], ['pom.xml', 'M']
 ].map(([path, status]) => ({ id: path, path, status }));
-const historyData = { type: 'history', repos, commits, branches, repoId: '', ref: 'refs/heads/test', path: '', favorites: [] };
+const historyData = { type: 'history', repos, commits, branches, repoId: '', ref: 'refs/heads/test', path: '', favorites: [], authors: [...new Set(commits.map(commit => commit.author))], operations: [], operationBusy: false };
 const deliver = data => window.dispatchEvent(new MessageEvent('message', { data }));
 let state = {};
 window.acquireVsCodeApi = () => ({ getState: () => state, setState: value => { state = value; }, postMessage(message) {

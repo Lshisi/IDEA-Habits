@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Branch, BranchPushTarget, Change, Commit, GitApi, HistoryDetail, HistoryFile, NativeRepository, RepoState, StashEntry, UpdateMode } from './types';
+import * as fs from 'node:fs/promises';
+import { Branch, BranchPushTarget, Change, Commit, GitApi, GitOperation, HistoryDetail, HistoryFile, NativeRepository, RepoState, StashEntry } from './types';
 
 export const ALL_BRANCHES = '*';
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -134,6 +135,29 @@ export class GitClient {
     }
   }
 
+  async saveRepository(repo: NativeRepository): Promise<void> {
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isDirty && this.api.getRepository(document.uri)?.rootUri.toString() === repo.rootUri.toString() && !await document.save()) {
+        throw new Error(`无法保存文件：${document.fileName}`);
+      }
+    }
+  }
+
+  async operation(repo: NativeRepository): Promise<GitOperation | undefined> {
+    const dir = (await this.run(repo, ['rev-parse', '--absolute-git-dir'])).trimEnd();
+    for (const [marker, operation] of [['rebase-merge', 'rebase'], ['rebase-apply', 'rebase'], ['MERGE_HEAD', 'merge'],
+      ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert']] as const) {
+      try { await fs.stat(path.join(dir, marker)); return operation; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+    try {
+      const todo = await fs.readFile(path.join(dir, 'sequencer', 'todo'), 'utf8');
+      if (/^pick /m.test(todo)) return 'cherry-pick';
+      if (/^revert /m.test(todo)) return 'revert';
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    return undefined;
+  }
+
   /* IDEA "Create Patch from Local Changes" / "Copy as Patch to Clipboard": the files' changes against HEAD,
    * untracked files as additions. */
   async patch(repo: NativeRepository, changes: Change[]): Promise<string> {
@@ -152,18 +176,18 @@ export class GitClient {
   }
 
   async branches(repo: NativeRepository, selectedRef?: string): Promise<Branch[]> {
-    const format = '%(refname)%00%(HEAD)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:track,nobracket)';
+    const format = '%(refname)%00%(HEAD)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:track,nobracket)%00%(objectname)';
     const refs = selectedRef ? [selectedRef] : ['refs/heads', 'refs/remotes', 'refs/tags'];
     const output = await this.run(repo, ['for-each-ref', `--format=${format}`, ...refs], undefined, true, { LC_ALL: 'C' });
     const repoId = repo.rootUri.toString();
     const repoName = path.basename(repo.rootUri.fsPath);
     return output.trimEnd().split('\n').filter(Boolean).flatMap((line): Branch[] => {
-      const [ref, current, symbolic, trackingRef, remote, track] = line.split('\0');
+      const [ref, current, symbolic, trackingRef, remote, track, commit] = line.split('\0');
       if (symbolic || (selectedRef && selectedRef !== ref)) return [];
       const kind = ref.startsWith('refs/heads/') ? 'local' : ref.startsWith('refs/remotes/') ? 'remote' : 'tag';
       const upstream = trackingRef ? { ref: trackingRef, remote, gone: track === 'gone',
         ahead: Number(/\bahead (\d+)/.exec(track)?.[1] ?? 0), behind: Number(/\bbehind (\d+)/.exec(track)?.[1] ?? 0) } : undefined;
-      return [{ ref, name: ref.replace(/^refs\/(heads|remotes|tags)\//, ''), kind, current: current === '*', repoId, repoName, upstream }];
+      return [{ ref, name: ref.replace(/^refs\/(heads|remotes|tags)\//, ''), kind, current: current === '*', repoId, repoName, upstream, commit }];
     });
   }
 
@@ -173,7 +197,7 @@ export class GitClient {
     if (!branch) throw new Error('所选分支已不存在。');
     if (!branch.upstream) return '未配置上游分支，已跳过';
     if (branch.upstream.remote !== '.') {
-      await this.run(repo, ['fetch', '--prune', '--', branch.upstream.remote], undefined, false);
+      await repo.fetch({ remote: branch.upstream.remote, prune: true });
       [branch] = await this.branches(repo, ref);
     }
     if (!branch?.upstream || branch.upstream.gone) return '上游或所选分支已不存在，已跳过';
@@ -289,36 +313,6 @@ export class GitClient {
     const paths = pending.flatMap(file => file.working === 'R' && file.oldPath ? [file.oldPath, file.path] : [file.path]);
     await this.run(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], nul([...new Set(paths)]), false);
     return pending.length;
-  }
-
-  /* IDEA "Update Project" (Ctrl+T): fetch, then pull the current branch, optionally stashing local changes first. */
-  async update(repo: NativeRepository, mode: UpdateMode, stashLocalChanges: boolean): Promise<string> {
-    const branch = repo.state.HEAD?.name;
-    await this.run(repo, ['fetch', '--prune'], undefined, false);
-    if (mode === 'fetch') return '已获取远端引用';
-    if (!branch) return '分离 HEAD，已跳过拉取';
-    if (!await this.upstreamOf(repo, branch)) return `${branch} 没有上游分支，已跳过拉取`;
-    let stashed = false;
-    if (stashLocalChanges && (await this.readState(repo)).changes.length) {
-      await this.run(repo, ['stash', 'push', '--include-untracked', '-m', 'IDEA Habits：更新项目前贮藏的本地改动'], undefined, false);
-      stashed = true;
-    }
-    let failure: unknown;
-    let summary = '已更新';
-    try {
-      const text = await this.run(repo, mode === 'rebase' ? ['pull', '--rebase'] : ['pull', '--no-rebase', '--no-edit'], undefined, false);
-      if (/already up to date/i.test(text)) summary = '已是最新';
-    } catch (error) { failure = error; }
-    if (stashed) {
-      try { await this.run(repo, ['stash', 'pop'], undefined, false); }
-      catch (error) {
-        const note = `更新后未能自动恢复贮藏的本地改动（${errorText(error)}），请手动执行 git stash pop。`;
-        failure = failure ? new Error(`${errorText(failure)}\n${note}`) : new Error(note);
-      }
-    }
-    await repo.status();
-    if (failure) throw failure;
-    return summary;
   }
 
   async stashes(repo: NativeRepository): Promise<StashEntry[]> {
@@ -438,7 +432,9 @@ function parseNameStatus(raw: string, key: string): HistoryFile[] {
 }
 
 export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (!(error instanceof Error)) return redact(String(error));
+  const stderr = (error as { stderr?: unknown }).stderr;
+  return redact(typeof stderr === 'string' && stderr.trim() ? `${error.message}\n${stderr.trim()}` : error.message);
 }
 
 function redact(text: string): string {

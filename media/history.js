@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const { app, saved, persist, send, on, element, byId, button, splitPath, formatDate, fullName,
-    ideaIcon, showMenu, ready } = window.ideaKit;
+    ideaIcon, showMenu, ready, renderOperations } = window.ideaKit;
   const ALL_BRANCHES = '*';
   const GROUP_LABELS = [['local', '本地'], ['remote', '远程'], ['tag', '标签']];
   const closedFolders = new Set(saved.closedFolders || []);
@@ -10,7 +10,7 @@
   const COLUMNS_DEFAULT = { tree: null, detail: null };
   let columns = { ...COLUMNS_DEFAULT, ...(saved.columns || {}) };
   let columnsChosen = false;
-  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], busy: false };
+  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], operations: [], busy: false, operationBusy: false };
   let compare = null;
   let activeCommit = '';
   let detail = null;
@@ -64,6 +64,7 @@
 
   function buildHistory() {
     app.innerHTML = `<main class="history-layout">
+      <div id="log-operations" class="git-operations" hidden></div>
       <div class="history-content" id="history-content">
         <nav class="log-side-toolbar" id="log-side-toolbar" aria-label="分支操作"></nav>
         <aside class="branch-pane">
@@ -132,6 +133,13 @@
     renderDetail();
   }
 
+
+  function operationState() {
+    renderOperations(byId('log-operations'), history.operations, history.operationBusy);
+    for (const node of app.querySelectorAll('.needs-selection')) node.disabled = history.operationBusy || !selectedRef;
+    for (const node of app.querySelectorAll('.git-action')) node.disabled = history.operationBusy;
+  }
+
   function loadMore() {
     if (!history.hasMore || history.busy || moreRequested) return;
     moreRequested = true;
@@ -148,7 +156,7 @@
       return node;
     };
     const branchTool = action => () => { if (selectedRef) send('branchAction', { action, ref: selectedRef }); };
-    tool('add', '新建分支…', () => send('createBranch'));
+    tool('add', '新建分支…', () => send('createBranch'), 'git-action');
     tool('git-branch', '检出所选分支', branchTool('checkout'), 'needs-selection');
     tool('trash', '删除所选分支', branchTool('delete'), 'needs-selection');
     tool('compare-changes', '与当前分支比较', branchTool('compare'), 'needs-selection');
@@ -302,7 +310,7 @@
       items.push({ label: `将 '${leaf.name}' 合并到当前分支`, run: act('merge') });
     }
     if (!everywhere) items.push('-', { label: '删除', danger: true, run: act('delete') });
-    showMenu(items, event.clientX, event.clientY);
+    showMenu(items.map(item => item === '-' ? item : { ...item, disabled: item.disabled || history.operationBusy }), event.clientX, event.clientY);
   }
 
   const isFavorite = leaf => Array.isArray(history.favorites) && history.favorites.includes(`${leaf.kind}:${leaf.name}`);
@@ -312,7 +320,7 @@
     const tree = byId('branch-tree');
     tree.querySelector('.chosen')?.classList.remove('chosen');
     node.classList.add('chosen');
-    for (const tool of app.querySelectorAll('.needs-selection')) tool.disabled = !ref;
+    for (const tool of app.querySelectorAll('.needs-selection')) tool.disabled = history.operationBusy || !ref;
   }
 
   function bindBranch(node, ref) {
@@ -421,7 +429,7 @@
       tree.append(branchGroup(label, label, open, inner => renderLevel(folderTree(entries), inner, kind), true));
     }
     if (!tree.children.length) tree.append(element('div', 'tree-empty', '没有匹配的分支'));
-    for (const node of app.querySelectorAll('.needs-selection')) node.disabled = !selectedRef;
+    for (const node of app.querySelectorAll('.needs-selection')) node.disabled = history.operationBusy || !selectedRef;
   }
 
   function renderLog() {
@@ -635,10 +643,14 @@
       applyColumns();
     }
     renderHistory(treeChanged);
+    operationState();
   });
   on('favorites', message => {
     history.favorites = message.favorites;
     renderTree();
+  });
+  on('operations', message => {
+    history.operations = message.operations; history.operationBusy = message.busy; operationState();
   });
   on('compare', message => {
     compare = message;

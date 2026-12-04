@@ -445,6 +445,23 @@
         "title": "克隆…",
         "category": "Git",
         "enablement": "!commitBusy && (commitNoRepository || !operationInProgress)"
+      },
+      {
+        "command": "ideaHabits.showOutput",
+        "title": "显示 Git 操作输出",
+        "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.gitFile.resolve",
+        "title": "解决冲突…",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy && conflict"
+      },
+      {
+        "command": "ideaHabits.gitFile.markResolved",
+        "title": "标记冲突已解决",
+        "category": "IDEA Habits",
+        "enablement": "!commitBusy && conflict"
       }
     ],
     "viewsContainers": {
@@ -578,6 +595,16 @@
           "submenu": "ideaHabits.gitGroupMenu",
           "when": "webviewId == ideaHabits.changes && webviewSection == commitGroup",
           "group": "6_git"
+        },
+        {
+          "command": "ideaHabits.gitFile.resolve",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && conflict",
+          "group": "0_conflict@1"
+        },
+        {
+          "command": "ideaHabits.gitFile.markResolved",
+          "when": "webviewId == ideaHabits.changes && (webviewSection == commitFile || webviewSection == commitGroup) && conflict",
+          "group": "0_conflict@2"
         }
       ],
       "ideaHabits.gitGroupMenu": [
@@ -965,6 +992,12 @@
         "key": "ctrl+alt+f7",
         "command": "ideaHabits.showUsages",
         "when": "config.ideaHabits.usages.replacePeekReferences && editorHasReferenceProvider && editorTextFocus && !isInEmbeddedEditor"
+      },
+      {
+        "key": "ctrl+t",
+        "mac": "cmd+t",
+        "command": "ideaHabits.updateProject",
+        "when": "!terminalFocus"
       }
     ],
     "configurationDefaults": {

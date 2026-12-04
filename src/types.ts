@@ -11,8 +11,10 @@ export interface NativeRepository {
     workingTreeChanges: ScmChange[];
     mergeChanges: ScmChange[];
     untrackedChanges: ScmChange[];
+    remotes: { name: string; fetchUrl?: string; pushUrl?: string }[];
   };
   status(): Promise<void>;
+  fetch(options: { remote?: string; ref?: string; all?: boolean; prune?: boolean }): Promise<void>;
   push(remoteName?: string, branchName?: string, setUpstream?: boolean): Promise<void>;
 }
 
@@ -50,6 +52,7 @@ export interface Branch {
   name: string;
   ref: string;
   current: boolean;
+  commit: string;
   kind: 'local' | 'remote' | 'tag';
   upstream?: { ref: string; remote: string; ahead: number; behind: number; gone: boolean };
   repoId: string;
@@ -118,3 +121,23 @@ export interface StashEntry {
 }
 
 export type UpdateMode = 'merge' | 'rebase' | 'fetch';
+
+export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+export interface PendingLocalChanges {
+  stash: string;
+  phase: 'saved' | 'restoring' | 'conflicts';
+}
+export interface RepositoryOperation {
+  repoId: string;
+  repoName: string;
+  operation?: GitOperation;
+  running?: string;
+  conflicts: number;
+  pending?: PendingLocalChanges;
+}
+export interface GitOperationResult {
+  repoName: string;
+  remote?: string;
+  success: boolean;
+  message: string;
+}

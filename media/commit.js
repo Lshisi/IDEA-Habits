@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const { app, saved, persist, send, on, element, byId, button, checkbox, caret, fileIcon, statusClass, splitPath,
-    fullName, formatDate, ideaIcon, showMenu, ready } = window.ideaKit;
+    fullName, formatDate, ideaIcon, showMenu, ready, renderOperations } = window.ideaKit;
   /* IDEA-style commit tool window: changelist group → repository → file, one indent step per level.
    * Unversioned files form their own group, like IDEA's "Unversioned Files" changelist. */
   const GROUPS = [
@@ -16,7 +16,8 @@
   const stashFiles = new Map();
   const requestedFiles = new Set();
   let tab = TABS.some(([id]) => id === saved.tab) ? saved.tab : 'commit';
-  let state = { repos: [], selected: [], recent: [], draft: '', busy: false, notice: '', discovering: false };
+  let state = { repos: [], selected: [], recent: [], draft: '', busy: false, notice: '', discovering: false,
+    operations: [] };
   let shelves = { repos: [], showRecycled: false };
   let stashes = { repos: [] };
   let activeChangeRow = '';
@@ -31,6 +32,7 @@
     app.innerHTML = `<main class="commit-layout">
       <div class="commit-heading"><nav class="commit-tabs" role="tablist">${TABS.map(([id, label]) => `<button type="button" role="tab" class="commit-tab" data-tab="${id}">${label}</button>`).join('')}</nav><button id="commit-more" class="tool-button" title="更多 Git 操作" aria-label="更多 Git 操作" aria-haspopup="menu"><span class="codicon codicon-ellipsis"></span></button></div>
       <div class="toolbar" id="commit-toolbar"></div>
+      <div class="git-operations" id="commit-operations" hidden></div>
       <div id="tab-body" class="tab-body"></div>
       <footer class="commit-footer" id="commit-footer">
         <div class="commit-options"><label id="amend-label"><input type="checkbox" id="amend"> 修改上一次提交</label><select id="recent-messages" aria-label="最近的提交说明"><option value="">最近的说明…</option></select></div>
@@ -146,6 +148,7 @@
     if (rollback) rollback.disabled = state.busy || !state.repos.some(repo => repo.changes.some(file => !file.conflict));
     const enabled = tab !== 'commit' && visibleEntries(tab).some(entry => entry.id === selectedEntry);
     for (const node of app.querySelectorAll('.needs-entry')) node.disabled = !enabled || state.busy;
+    for (const node of app.querySelectorAll('.git-action')) node.disabled = state.busy;
   }
 
   function actionIds() {

@@ -4,11 +4,12 @@ import { GitClient, errorText } from './git';
 import { Comparison, emptyUri, workingDiff } from './diff';
 import { GitActions } from './actions';
 import { Branch, Change, Commit, GitApi, NativeRepository } from './types';
+import { GitOperations } from './gitOperations';
 
 export const FILE_ACTIONS = [
   'commit', 'annotate', 'diff', 'diffNewTab', 'open', 'compareRevision', 'compareBranch', 'history', 'currentRevision',
   'rollback', 'delete', 'createPatch', 'copyPatch', 'shelve', 'refresh',
-  'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'resetHead', 'stash', 'unstash', 'remotes'
+  'push', 'pull', 'fetch', 'merge', 'rebase', 'branches', 'newBranch', 'newTag', 'resetHead', 'stash', 'unstash', 'remotes', 'resolve', 'markResolved'
 ] as const;
 export type FileAction = typeof FILE_ACTIONS[number];
 
@@ -40,12 +41,12 @@ const currentBranch = (repo: NativeRepository): Branch | undefined => {
   const head = repo.state.HEAD;
   if (!head?.name) return undefined;
   const repoId = repo.rootUri.toString();
-  return { name: head.name, ref: `refs/heads/${head.name}`, current: true, kind: 'local', repoId, repoName: name(repo) };
+  return { name: head.name, ref: `refs/heads/${head.name}`, current: true, kind: 'local', repoId, repoName: name(repo), commit: head.commit ?? '' };
 };
 
 export class FileMenu {
   constructor(private readonly api: GitApi, private readonly git: GitClient, private readonly actions: GitActions,
-    private readonly hooks: FileMenuHooks) {}
+    private readonly operations: GitOperations, private readonly hooks: FileMenuHooks) {}
 
   async run(action: FileAction, repo: NativeRepository, file: string, change?: Change): Promise<void> {
     switch (action) {
@@ -65,6 +66,8 @@ export class FileMenu {
       case 'resetHead': await this.resetHead(repo); return;
       case 'unstash': await this.hooks.showStashTab(); return;
       case 'remotes': await this.remotes(repo); return;
+      case 'resolve': await this.operations.resolve(repo, file); return;
+      case 'markResolved': await this.hooks.finish([repo], await this.operations.markResolved(repo, [file])); return;
       case 'refresh': await this.hooks.refresh(); return;
     }
     /* Everything else acts on the file's local change. */
@@ -108,7 +111,7 @@ export class FileMenu {
   /* IDEA "Show Diff" (the shared diff slot) and "Show Diff in New Tab" (its own tab every time). */
   private async diff(repo: NativeRepository, change: Change | undefined, action: 'diff' | 'diffNewTab', label: string): Promise<void> {
     if (!change) { await info(`${label} 没有本地改动。`); return; }
-    if (change.conflict) { await vscode.commands.executeCommand('vscode.open', this.git.fileUri(repo, change.path), { preview: true }); return; }
+    if (change.conflict) { await this.operations.resolve(repo, change.path); return; }
     await this.hooks.openDiff(workingDiff(this.api, this.git, repo, change), action === 'diffNewTab');
   }
 
@@ -219,12 +222,11 @@ export class FileMenu {
 
   /* IDEA "Pull": fetch, then merge the upstream into the current branch. */
   private async pull(repo: NativeRepository): Promise<void> {
-    await this.hooks.finish([repo], await this.git.update(repo, 'merge', false));
+    await this.hooks.finish([repo], await this.operations.chooseUpdate([repo]));
   }
 
   private async fetch(repo: NativeRepository): Promise<void> {
-    await this.git.run(repo, ['fetch', '--all', '--prune'], undefined, false);
-    await this.hooks.finish([repo], '已提取远端更新');
+    await this.hooks.finish([repo], await this.operations.fetch([repo]));
   }
 
   private async mergeOrRebase(repo: NativeRepository, action: 'merge' | 'rebase'): Promise<void> {
@@ -279,8 +281,9 @@ export class FileMenu {
     if (!tag?.trim()) return;
     const message = await vscode.window.showInputBox({ title: `新建标记 ${tag.trim()}`, prompt: '提交信息（留空则创建轻量标记）' });
     if (message === undefined) return;
-    await this.git.createTag(repo, tag.trim(), message.trim());
-    await this.hooks.finish([repo], `已创建标记 ${tag.trim()}`);
+    await this.hooks.finish([repo], await this.operations.each('创建标签', [repo], async repo => {
+      await this.git.createTag(repo, tag.trim(), message.trim()); return `已创建标记 ${tag.trim()}`;
+    }));
   }
 
   /* IDEA "Reset HEAD": pick a commit, then the reset mode (the branch menu's dialog). */

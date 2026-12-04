@@ -109,3 +109,8 @@ body:is(.vscode-light, .vscode-high-contrast-light) .idea-icon[class*="ij-"] { b
 .menu-hint { color: var(--muted); font-size: 11px; }
 .submenu-mark { font-size: 14px; color: var(--muted); }
 .menu-separator { height: 1px; margin: 4px 10px; background: var(--vscode-menu-separatorBackground, #45494e); }
+.git-operations[hidden] { display: none; }
+.git-operations { flex: 0 0 auto; max-height: 30%; overflow: auto; border-bottom: 1px solid var(--line); }
+.git-operation { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 9px; font-size: 11px; }
+.git-operation-label { flex: 1; min-width: 80px; color: var(--muted); }
+.operation-button { padding: 3px 7px; border-radius: 3px; background: var(--vscode-button-secondaryBackground, #303238); color: var(--vscode-button-secondaryForeground, var(--fg)); }
