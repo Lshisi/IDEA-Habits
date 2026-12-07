@@ -18,7 +18,9 @@
       const section = element('section', 'push-repository');
       const heading = element('div', 'push-repo-heading');
       heading.append(checkbox(plan.selected, false, selected => { plan.selected = selected; send('pushSelect', { repoId: plan.repoId, selected }); update(); }, state.busy || plan.done),
-        element('strong', '', plan.repoName), element('span', 'push-source', plan.branch.name), element('span', '', '→'));
+        element('strong', '', plan.repoName),
+        element('span', 'push-source', plan.through ? `${plan.branch.name} · 截至 ${plan.through.slice(0, 8)}` : plan.branch.name),
+        element('span', '', '→'));
       const remote = element('select');
       for (const value of plan.remotes) remote.add(new Option(value, value));
       remote.value = plan.target.remote;
@@ -34,12 +36,14 @@
       remote.onchange = branch.onchange = target;
       branch.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); target(); } };
       remote.disabled = branch.disabled = tracking.disabled = tags.disabled = state.busy || !!plan.done;
-      heading.append(remote, branch, trackLabel, tagsLabel); section.append(heading);
+      heading.append(remote, branch);
+      if (!plan.through) heading.append(trackLabel, tagsLabel);
+      section.append(heading);
       if (plan.done) section.append(element('div', 'push-success', '已推送'));
       else {
         if (plan.error) {
           section.append(element('pre', 'push-error', plan.error));
-          if (plan.rejected) {
+          if (plan.rejected && !plan.through) {
             const retry = element('div', 'push-retry');
             if (plan.branch.current) {
               for (const [mode, label] of [['merge', '合并远端后重试'], ['rebase', '变基到远端后重试']]) {

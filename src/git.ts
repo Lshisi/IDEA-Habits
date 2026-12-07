@@ -233,8 +233,9 @@ export class GitClient {
     token?: vscode.CancellationToken, excludeRemote?: string, follow = false): Promise<Commit[]> {
     if (!repo.state.HEAD?.commit && !scope) return [];
     const track = follow && paths?.length === 1;
+    /* The time of a record is its author time (%at), the date IDEA's log shows and a rebase keeps. */
     const args = ['log', '--date-order', '--parents', '--decorate=full', '--decorate-refs-exclude=refs/remotes/*/HEAD', '-z',
-      `--format=%H%x00%P%x00%aN%x00%ct%x00%D%x00%B${track ? '%x00' + FOLLOW_END : ''}`];
+      `--format=%H%x00%P%x00%aN%x00%at%x00%D%x00%B${track ? '%x00' + FOLLOW_END : ''}`];
     if (track) args.push('--follow', '--name-status', '--find-renames');
     if (!filter?.text && !filter?.author && !filter?.since) args.push(`--max-count=${limit}`);
     const pathspec = ['--', ...(paths?.length ? paths : [])];
@@ -368,6 +369,22 @@ export class GitClient {
     return (await this.run(repo, ['rev-parse', '--verify', '--end-of-options', `${expression}^{commit}`])).trim();
   }
 
+  async isAncestor(repo: NativeRepository, ancestor: string, descendant: string): Promise<boolean> {
+    return (await this.run(repo, ['merge-base', ancestor, descendant], undefined, true, undefined, [1])).trim() === ancestor;
+  }
+
+  /* IDEA "Show Repository at Revision": every file of the revision, marked by how it differs from the working
+   * copy ('' when identical), for the log's changes browser. */
+  async revisionFiles(repo: NativeRepository, hash: string, changed: HistoryFile[]): Promise<HistoryFile[]> {
+    const key = JSON.stringify([repo.rootUri.toString(), hash, 'tree']);
+    const statuses = new Map(changed.map(file => [file.oldPath ?? file.path, file.status]));
+    const entries = await this.run(repo, ['ls-tree', '-r', '-z', '--full-tree', hash]);
+    return entries.split('\0').flatMap(entry => {
+      const [metadata, file] = entry.split('\t');
+      return metadata?.split(' ')[1] === 'blob' ? [{ id: JSON.stringify([key, file]), path: file, status: statuses.get(file) ?? '' }] : [];
+    });
+  }
+
   /* IDEA "Amend commit": the message of the commit that will be replaced. */
   async headMessage(repo: NativeRepository): Promise<{ hash: string; message: string }> {
     const [hash, message] = (await this.run(repo, ['log', '-1', '--format=%H%x00%B'])).split('\0');
@@ -404,8 +421,8 @@ export class GitClient {
   }
 
   /* IDEA "New Tag": annotated when a message is given, lightweight otherwise. */
-  async createTag(repo: NativeRepository, name: string, message: string): Promise<void> {
-    await this.run(repo, message ? ['tag', '-a', name, '-m', message] : ['tag', name], undefined, false);
+  async createTag(repo: NativeRepository, name: string, message: string, revision = 'HEAD'): Promise<void> {
+    await this.run(repo, ['tag', ...(message ? ['-a', '-m', message] : []), '--', name, revision], undefined, false);
     await repo.status();
   }
 

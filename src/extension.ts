@@ -12,9 +12,11 @@ import { MavenTools } from './maven';
 import { MavenView } from './mavenTree';
 import { BranchAction, GitActions, RefRepo } from './actions';
 import { ChangeGroup, FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
-import { Branch, Change, Commit, GitApi, GitStatusAction, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RepoState, ShelvedChangeList, StashEntry } from './types';
+import { Branch, Change, Commit, GitApi, GitStatusAction, HistoryDetail, HistoryFile, LogFilter, NativeRepository, RecentCheckout, RepoState, ShelvedChangeList, StashEntry } from './types';
 import { ChangeLists } from './changelists';
+import { CommitHistory } from './commitHistory';
 import { GitOperations } from './gitOperations';
+import { GitEditor } from './gitEditor';
 import { PushView } from './push';
 import { GitStatus } from './gitStatus';
 
@@ -33,8 +35,12 @@ const SCM_CONTAINER = 'workbench.view.scm';
 const EXPLORER_CONTAINER = 'workbench.view.explorer';
 const MAVEN_CONTAINER = 'workbench.view.extension.idea-habits-maven';
 const HISTORY_PAGE_SIZE = 150;
+/* IDEA's VcsLogBranchesPanel keeps this many recently checked-out branches per repository. */
+const RECENT_BRANCHES = 5;
 const SHELF_SCHEME = 'idea-habits-shelf';
-type CompareGroup = { repoId: string; repoName: string; base: string; target: string; left: string; right: string; files: HistoryFile[]; working?: boolean };
+type CompareGroup = { repoId: string; repoName: string; base: string; target: string; left: string; right: string; files: HistoryFile[]; working?: boolean;
+  /* IDEA "Show Repository at Revision": every file of the revision, identical ones included. */
+  browse?: boolean };
 const BRANCH_ACTIONS: BranchAction[] = ['checkout', 'newBranch', 'checkoutRebase', 'compare', 'rebaseCurrent', 'merge', 'update', 'push', 'rename', 'delete', 'workingTree',
   'setUpstream', 'unsetUpstream'];
 type GitPathTarget = vscode.Uri | ({ webview: string } & ({ changeId: string } | { changeIds: string[] }));
@@ -96,6 +102,7 @@ class Controller implements vscode.Disposable {
   private readonly shelf: Shelf;
   private readonly diff: SharedDiffEditor;
   private readonly actions: GitActions;
+  private readonly history: CommitHistory;
   private readonly fileMenu: FileMenu;
   private readonly operations: GitOperations;
   private readonly gitStatus: GitStatus;
@@ -133,8 +140,8 @@ class Controller implements vscode.Disposable {
   private historyDetail?: HistoryDetail;
   private compare?: { title: string; groups: CompareGroup[] };
   private favorites: string[];
-  /* IDEA's "Recent" branches by repository: the local branches checked out last. */
-  private recentBranches: Record<string, string[]>;
+  /* IDEA's "Recent" branches: the local branches checked out last, newest first; each repository keeps five. */
+  private recentCheckouts: RecentCheckout[];
   private historyColumns: { tree: number; detail: number } | undefined;
   private logTimer?: ReturnType<typeof setTimeout>;
   private disposed = false;
@@ -146,6 +153,7 @@ class Controller implements vscode.Disposable {
     this.git = new GitClient(api, output);
     this.changeLists = new ChangeLists(context.workspaceState);
     this.operations = new GitOperations(this.git, context.workspaceState, repos => this.operationChanged(repos), () => this.localBusy);
+    this.history = new CommitHistory(this.git, this.operations, new GitEditor(context, this.git));
     this.gitStatus = new GitStatus(this.git, () => [...this.repos.values()], (action, repos) => this.guard(() => this.statusAction(action, repos)));
     this.diff = new SharedDiffEditor(context.extensionUri, {
       get: (id, snapshot) => {
@@ -180,10 +188,20 @@ class Controller implements vscode.Disposable {
     this.recent = context.workspaceState.get<string[]>('recentMessages', []);
     this.historyColumns = context.workspaceState.get<{ tree: number; detail: number }>('historyColumns');
     this.favorites = context.workspaceState.get<string[]>('favoriteBranches', []);
-    this.recentBranches = context.workspaceState.get<Record<string, string[]>>('recentBranches', {});
+    this.recentCheckouts = context.workspaceState.get<RecentCheckout[]>('recentCheckouts', []);
     this.commitView = new View(context, 'commit', (kind, data) => this.receive(kind, data), kind => this.ready(kind));
     this.historyView = new View(context, 'history', (kind, data) => this.receive(kind, data), kind => this.ready(kind));
+    /* IDEA's Git tool window button stays in reach once the tool window is hidden; the panel tab does not,
+     * so the status bar carries the entry where the native provider item sits, left of the project name. */
+    const gitEntry = vscode.window.createStatusBarItem('ideaHabits.log', vscode.StatusBarAlignment.Left, 91);
+    gitEntry.name = 'Git 日志';
+    gitEntry.text = '$(git-branch) Git';
+    gitEntry.tooltip = '打开 / 收起底部 Git 日志';
+    gitEntry.accessibilityInformation = { label: 'Git 日志，打开或收起底部 Git 日志面板' };
+    gitEntry.command = 'ideaHabits.log';
+    gitEntry.show();
     context.subscriptions.push(
+      gitEntry,
       vscode.window.registerWebviewViewProvider('ideaHabits.changes', this.commitView, { webviewOptions: { retainContextWhenHidden: true } }),
       vscode.window.registerWebviewViewProvider('ideaHabits.history', this.historyView, { webviewOptions: { retainContextWhenHidden: true } }),
       api.onDidOpenRepository(repo => this.addRepo(repo)),
@@ -723,7 +741,7 @@ class Controller implements vscode.Disposable {
         type: 'history', commits: this.commits, ...(changed ? { branches: this.branches } : {}),
         repos: [...this.states.values()].map(({ id, name, branch }) => ({ id, name, branch })),
         repoId: this.historyRepo, ref: this.historyRef, path: this.historyPath, hasMore: perRepo.some(group => group.hasMore), columns: this.historyColumns,
-        favorites: this.favorites, recent: this.recentBranches, noRepository: this.repos.size === 0,
+        favorites: this.favorites, recent: this.recentCheckouts, noRepository: this.repos.size === 0,
         filter, authors: [...new Set(perRepo.flatMap(group => group.authors))].sort(), operations: this.operations.snapshot, operationBusy: this.busy
       });
     } catch (error) {
@@ -853,10 +871,26 @@ class Controller implements vscode.Disposable {
       });
     }
     if (!groups.length) throw new Error('仓库处于分离 HEAD，没有可比较的当前分支。');
-    this.compare = { title: `${refs[0].branch.name} ↔ ${working ? '工作区' : '当前分支'}`, groups };
+    this.showComparison(`${refs[0].branch.name} ↔ ${working ? '工作区' : '当前分支'}`, groups);
+  }
+
+  private showComparison(title: string, groups: CompareGroup[]): void {
+    this.compare = { title, groups };
     ++this.detailRequest;
     this.historyDetail = undefined;
     this.historyView.post({ type: 'compare', ...this.compare });
+  }
+
+  /* IDEA "Compare with Local" and "Show Repository at Revision": the selected commit against the working copy,
+   * the latter listing the whole repository with the files that differ marked. */
+  private async compareRevisionWithWorkingTree(commit: Commit, repo: NativeRepository, wholeRepository: boolean): Promise<void> {
+    await this.git.saveRepository(repo);
+    const id = commit.hash.slice(0, 7);
+    const changed = await this.git.changesWithWorkingTree(repo, commit.hash);
+    const files = wholeRepository ? await this.git.revisionFiles(repo, commit.hash, changed) : changed;
+    this.showComparison(wholeRepository ? `${id} 的仓库 · ${files.length} 个文件` : `${id} ↔ 本地`, [{
+      repoId: commit.repoId, repoName: commit.repoName, base: id, target: '本地', left: commit.hash, right: '', working: true, browse: wholeRepository, files
+    }]);
   }
 
   /* A file listed in the log's details: of the selected commit, where the left side is the parent revision, or
@@ -896,7 +930,10 @@ class Controller implements vscode.Disposable {
   private async openCompareFile(id: unknown): Promise<void> {
     const { repo, file, base, right, title, source } = this.historyFile(id);
     await this.diff.open({ left: this.baseVersion(repo, file, base),
-      right: file.status === 'D' || !right ? emptyUri(file.path) : this.api.toGitUri(this.git.fileUri(repo, file.path), right), source, title });
+      /* Without a revision on the right the comparison is with the working file, when it still exists. */
+      right: !right ? await this.onDisk(source) ? source : emptyUri(file.path)
+        : file.status === 'D' ? emptyUri(file.path) : this.api.toGitUri(this.git.fileUri(repo, file.path), right),
+      source, title });
   }
 
   /* IDEA "Show Diff with Local" from the log's changes browser: the base revision against the working file. */
@@ -986,11 +1023,18 @@ class Controller implements vscode.Disposable {
     if (target) await vscode.workspace.fs.writeFile(target, patch);
   }
 
-  /* IDEA's "Recent" branches: the five local branches checked out last in each repository. */
+  /* IDEA's "Recent" branches: the local branches checked out last, newest first over every repository;
+   * each repository keeps the five checked out last in it. */
   private rememberCheckout(repo: NativeRepository, branch: string): void {
-    const id = repo.rootUri.toString();
-    this.recentBranches = { ...this.recentBranches, [id]: [branch, ...(this.recentBranches[id] ?? []).filter(item => item !== branch)].slice(0, 5) };
-    void this.context.workspaceState.update('recentBranches', this.recentBranches);
+    const repoId = repo.rootUri.toString();
+    const kept = new Map<string, number>();
+    this.recentCheckouts = [{ repoId, branch }, ...this.recentCheckouts.filter(item => item.repoId !== repoId || item.branch !== branch)]
+      .filter(item => {
+        const count = (kept.get(item.repoId) ?? 0) + 1;
+        kept.set(item.repoId, count);
+        return count <= RECENT_BRANCHES;
+      });
+    void this.context.workspaceState.update('recentCheckouts', this.recentCheckouts);
   }
 
   private async finishGitAction(repos: NativeRepository[], notice: string | undefined): Promise<void> {
@@ -1030,15 +1074,17 @@ class Controller implements vscode.Disposable {
   }
 
   private async commitAction(data: Record<string, unknown>): Promise<void> {
-    if (this.busy) throw new Error('已有 Git 操作正在进行。');
     const commit = this.commits.find(item => item.key === data.key);
     const repo = commit && this.repos.get(commit.repoId);
     if (!commit || !repo) throw new Error('请先选中一条提交。');
+    const action = data.action;
+    if (action === 'compareWorking') { await this.compareRevisionWithWorkingTree(commit, repo, false); return; }
+    if (action === 'browseRevision') { await this.compareRevisionWithWorkingTree(commit, repo, true); return; }
+    if (this.busy) throw new Error('已有 Git 操作正在进行。');
     let notice: string | undefined;
-    if (data.action === 'reset') notice = await this.actions.resetTo(commit, repo);
-    else if (data.action === 'checkout') notice = await this.actions.checkoutRevision(commit, repo);
-    else if (data.action === 'cherry-pick' || data.action === 'revert') {
-      const action = data.action;
+    if (action === 'reset') notice = await this.actions.resetTo(commit, repo);
+    else if (action === 'checkout') notice = await this.actions.checkoutRevision(commit, repo);
+    else if (action === 'cherry-pick' || action === 'revert') {
       let parent: string[] = [];
       if (commit.merge) {
         const selected = await vscode.window.showQuickPick(commit.parents.map((hash, index) => ({ label: `父提交 ${index + 1} · ${hash.slice(0, 8)}`, value: String(index + 1) })),
@@ -1052,11 +1098,36 @@ class Controller implements vscode.Disposable {
         await this.operations.preserve(repo, action, () => this.git.run(repo, [action, '--no-edit', ...parent, commit.hash], undefined, false, { GIT_EDITOR: 'true' }).then(() => undefined));
         return `已${action === 'revert' ? '还原' : '拣选'} ${commit.hash.slice(0, 8)}`;
       });
-    } else if (data.action === 'newBranch') {
+    } else if (action === 'newBranch') {
       notice = await this.actions.branch('newBranch', [{ repo, branch: { ref: commit.hash, name: commit.hash.slice(0, 8), commit: commit.hash,
         current: false, kind: 'tag', repoId: commit.repoId, repoName: commit.repoName } }]);
+    } else if (action === 'newTag') {
+      await this.fileMenu.newTag(repo, commit.hash); return;
+    } else if (action === 'pushThrough') {
+      /* IDEA "Push All up to Here": the push window reviews the current branch up to the selected commit. */
+      const branch = await this.history.currentBranch(repo, commit);
+      await this.pushView.show([{ repo, branch, through: commit.hash }]); return;
+    } else if (action === 'undo') {
+      notice = await this.history.undo(repo, commit, message => this.restoreUndoneCommit(repo, commit, message));
+    } else if (action === 'fixup' || action === 'squash') {
+      notice = await this.history.absorb(repo, commit, action);
+    } else if (action === 'editMessage' || action === 'drop' || action === 'interactiveRebase') {
+      notice = await this.history.rewrite(repo, commit, action);
     }
     await this.finishGitAction([repo], notice);
+  }
+
+  /* IDEA "Undo Commit" brings the changes back in a changelist named after the commit, with its message. */
+  private async restoreUndoneCommit(repo: NativeRepository, commit: Commit, message: string): Promise<void> {
+    const paths = new Set((await this.git.detail(repo, commit)).files.flatMap(file => file.oldPath ? [file.oldPath, file.path] : [file.path]));
+    const files = (await this.git.readState(repo)).changes.filter(file => paths.has(file.path));
+    const list = this.changeLists.state.lists.find(item => item.name === commit.message)
+      ?? await this.changeLists.create(commit.message);
+    list.message = message;
+    await this.changeLists.activate(list.id);
+    await this.changeLists.move(files, list.id);
+    this.draft = message;
+    this.sendChanges();
   }
 
   private findChange(id: unknown): { repo: NativeRepository; change: Change } {

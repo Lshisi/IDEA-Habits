@@ -1491,6 +1491,7 @@
       }
     ],
     "configurationDefaults": {
+      "git.enableStatusBarSync": false,
       "[java][javascript][javascriptreact][typescript][typescriptreact]": {
         "editor.gotoLocation.alternativeDefinitionCommand": ""
       }

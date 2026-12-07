@@ -2,15 +2,16 @@
 (() => {
   'use strict';
   const { app, saved, persist, send, on, element, byId, button, splitPath, formatDate, fullName,
-    ideaIcon, showMenu, ready, renderOperations, shortcut, revealLabel } = window.ideaKit;
+    ideaIcon, showMenu, ready, renderOperations, mac, shortcut, revealLabel } = window.ideaKit;
   const ALL_BRANCHES = '*';
+  const COPY_REVISION_SHORTCUT = mac ? '⌥⇧⌘C' : 'Ctrl+Alt+Shift+C';
   const GROUP_LABELS = [['local', '本地'], ['remote', '远程'], ['tag', '标签']];
   const closedFolders = new Set(saved.closedFolders || []);
   const openedGroups = new Set(saved.openedGroups || []);
   const COLUMNS_DEFAULT = { tree: null, detail: null };
   let columns = { ...COLUMNS_DEFAULT, ...(saved.columns || {}) };
   let columnsChosen = false;
-  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], recent: {}, noRepository: false, authors: [], operations: [], busy: false, operationBusy: false };
+  let history = { commits: [], branches: [], repos: [], repoId: '', ref: '', path: '', favorites: [], recent: [], noRepository: false, authors: [], operations: [], busy: false, operationBusy: false };
   let compare = null;
   let activeCommit = '';
   let detail = null;
@@ -94,7 +95,7 @@
         <button id="log-push" class="tool-button" data-tip="推送…" data-tip-key="${shortcut('⇧K', 'Shift+K')}" aria-label="推送"><span class="codicon codicon-cloud-upload"></span></button>
         <button id="log-refresh" class="tool-button" data-tip="刷新日志" aria-label="刷新日志"><span class="idea-icon ij-refresh"></span></button>
       </header>
-          <div class="log-table-scroll" id="log-scroll">
+          <div class="log-table-scroll" id="log-scroll" tabindex="-1">
             <div class="log-table-frame">
             <table class="log-table" aria-label="提交历史"><colgroup><col class="repo-col"><col class="author-col"><col><col class="date-col"></colgroup><tbody id="log-rows"></tbody></table>
             <svg id="log-graph" width="0" height="0" aria-hidden="true"></svg>
@@ -132,12 +133,34 @@
     });
     /* IDEA "Show History" for one file: the chip names the file, × lifts the filter. */
     byId('file-chip').addEventListener('click', () => { pendingFocus = ''; send('historyScope', { repoId: history.repoId, ref: history.ref, path: '' }); });
-    byId('log-scroll').addEventListener('scroll', event => {
+    const log = byId('log-scroll');
+    log.addEventListener('scroll', event => {
       const node = event.target;
       if (!scrollFrame) scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; paintRows(); });
       if (node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 24) loadMore();
     });
-    new ResizeObserver(() => paintRows(true)).observe(byId('log-scroll'));
+    /* IDEA: ⌘C copies the selected commit's summary, ⌥⇧⌘C its revision number. Text the user selected in
+     * the row keeps the ordinary copy. */
+    const selectedText = () => window.getSelection()?.toString() ?? '';
+    log.addEventListener('keydown', event => {
+      const commit = logCommits.find(item => item.key === activeCommit);
+      if (!commit || selectedText()) return;
+      if (event.key.toLowerCase() === 'c' && (mac ? event.metaKey : event.ctrlKey) && event.altKey === event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        send('copyText', { text: event.altKey ? commit.hash : commitSummary(commit) });
+      } else if (event.key === 'F2' && canRewrite(commit)) {
+        event.preventDefault();
+        send('commitAction', { action: 'editMessage', key: commit.key });
+      }
+    });
+    log.addEventListener('copy', event => {
+      const commit = logCommits.find(item => item.key === activeCommit);
+      if (!commit || selectedText()) return;
+      event.clipboardData.setData('text/plain', commitSummary(commit));
+      event.preventDefault();
+    });
+    new ResizeObserver(() => paintRows(true)).observe(log);
     applyColumns();
     for (const node of document.querySelectorAll('.col-resizer')) resizer(node, node.dataset.edge);
     buildSideToolbar();
@@ -393,7 +416,6 @@
     node.append(element('span', 'branch-label', leaf.label));
     if (!history.repoId && leaf.repos.length < history.repos.length) node.append(element('span', 'branch-repos', `(${leaf.repos.join(', ')})`));
     if (leaf.currentRepos.length) {
-      node.classList.add('current');
       node.dataset.tip += `\n当前检出：${leaf.currentRepos.join('、')}`;
     }
     if (isFavorite(leaf)) node.dataset.tip += '\n已收藏';
@@ -424,19 +446,18 @@
     renderLog();
   }
 
-  /* IDEA's "Recent" group: the branches checked out last in the repositories in scope, newest first. */
+  /* IDEA's "Recent" group: the local branches checked out last in the repositories in scope, newest first.
+   * A branch checked out in several repositories is one leaf, at its newest checkout. */
   function recentLeaves() {
     const locals = new Map(aggregateBranches('local').map(entry => [entry.ref, entry]));
-    const repos = new Set(history.repos.map(repo => repo.id));
-    const leaves = [];
-    for (const [repoId, names] of Object.entries(history.recent || {})) {
+    const repos = history.repoId ? new Set([history.repoId]) : new Set(history.repos.map(repo => repo.id));
+    const leaves = new Map();
+    for (const { repoId, branch } of history.recent) {
       if (!repos.has(repoId)) continue;
-      for (const name of names) {
-        const entry = locals.get(`refs/heads/${name}`);
-        if (entry && !leaves.includes(entry)) leaves.push({ ...entry, label: name.slice(name.lastIndexOf('/') + 1), recent: true });
-      }
+      const entry = locals.get(`refs/heads/${branch}`);
+      if (entry && !leaves.has(entry.ref)) leaves.set(entry.ref, { ...entry, label: branch.slice(branch.lastIndexOf('/') + 1), recent: true });
     }
-    return leaves;
+    return [...leaves.values()];
   }
 
   function renderTree(rebuild = true) {
@@ -542,6 +563,51 @@
     else pendingFocus = '';
   }
 
+  function currentBranch(commit) {
+    return history.branches.find(branch => branch.repoId === commit.repoId && branch.current);
+  }
+
+  function canRewrite(commit) {
+    return !!currentBranch(commit) && !commit.merge && !history.operationBusy &&
+      !history.operations.some(state => state.repoId === commit.repoId && (state.operation || state.pending || state.conflicts));
+  }
+
+  function showCommitMenu(commit, x, y) {
+    const action = (label, action, options = {}) => ({
+      label, disabled: history.operationBusy, ...options, run: () => send('commitAction', { action, key: commit.key })
+    });
+    const rewrite = !canRewrite(commit);
+    const current = currentBranch(commit);
+    showMenu([
+      { label: '复制修订版本号', hint: COPY_REVISION_SHORTCUT, run: () => send('copyText', { text: commit.hash }) },
+      { label: '复制提交摘要', hint: shortcut('C', 'C'), run: () => send('copyText', { text: commitSummary(commit) }) },
+      { label: '复制提交说明', run: () => send('copyText', { text: commit.description ? `${commit.message}\n\n${commit.description}` : commit.message }) },
+      { label: '创建补丁…', disabled: history.operationBusy, run: () => send('createPatch', { key: commit.key }) },
+      action('拣选提交（Cherry-pick）…', 'cherry-pick'),
+      '-',
+      action('检出此修订版本…', 'checkout'),
+      action('显示该版本的仓库…', 'browseRevision', { disabled: false }),
+      action('与本地比较', 'compareWorking', { disabled: false }),
+      '-',
+      action('将当前分支重置到这里…', 'reset', { danger: true }),
+      action('还原提交（Revert）…', 'revert'),
+      action('撤销提交…', 'undo', { disabled: rewrite || commit.merge || current.commit !== commit.hash || !commit.parents.length }),
+      '-',
+      action('编辑提交说明…', 'editMessage', { hint: 'F2', disabled: rewrite }),
+      action('并入提交（Fixup）…', 'fixup', { disabled: rewrite }),
+      action('压缩并入提交（Squash Into）…', 'squash', { disabled: rewrite }),
+      action('丢弃提交', 'drop', { danger: true, disabled: rewrite }),
+      action('从此处交互式变基…', 'interactiveRebase', { disabled: rewrite }),
+      action('推送至此处…', 'pushThrough', { disabled: history.operationBusy || !current }),
+      '-',
+      action('从此提交新建分支…', 'newBranch'),
+      action('新建标签…', 'newTag'),
+      '-',
+      { label: '转到子提交', hint: '←', disabled: !logCommits.some(item => item.repoId === commit.repoId && item.parents.includes(commit.hash)), run: () => goToChild(commit) },
+      { label: '转到父提交', hint: '→', disabled: !commit.parents.length, run: () => goToParent(commit) }
+    ], x, y);
+  }
+
   function paintRows(resized = false) {
     const scroll = byId('log-scroll');
     const first = Math.max(0, Math.min(logCommits.length, Math.floor(scroll.scrollTop / 22)) - 6);
@@ -552,6 +618,7 @@
     }
     visibleRange = [first, last];
     const rows = byId('log-rows');
+    const rowHadFocus = rows.contains(document.activeElement);
     const fragment = document.createDocumentFragment();
     const spacer = count => {
       if (!count) return;
@@ -586,32 +653,26 @@
       repoCell.append(stripe);
       row.append(repoCell, element('td', 'author-cell', commit.author), messageCell, element('td', 'date-cell', logDate(commit.time)));
       const select = () => {
+        row.focus({ preventScroll: true });
         selectCommit(commit.key);
         for (const old of rows.children) old.classList.toggle('selected-commit', old === row);
       };
       row.addEventListener('contextmenu', event => {
         event.preventDefault();
         select();
-        showMenu([
-          { label: '复制修订版本号', run: () => send('copyText', { text: commit.hash }) },
-          { label: '复制提交说明', run: () => send('copyText', { text: commit.description ? `${commit.message}\n\n${commit.description}` : commit.message }) },
-          { label: '创建补丁…', disabled: history.operationBusy, run: () => send('createPatch', { key: commit.key }) },
-          '-',
-          { label: '拣选提交（Cherry-pick）…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'cherry-pick', key: commit.key }) },
-          { label: '还原提交（Revert）…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'revert', key: commit.key }) },
-          { label: '从此提交新建分支…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'newBranch', key: commit.key }) },
-          '-',
-          { label: '检出此修订版本…', disabled: history.operationBusy, run: () => send('commitAction', { action: 'checkout', key: commit.key }) },
-          { label: '将当前分支重置到这里…', danger: true, disabled: history.operationBusy, run: () => send('commitAction', { action: 'reset', key: commit.key }) },
-          '-',
-          { label: '转到父提交', hint: '→', disabled: !commit.parents.length, run: () => goToParent(commit) },
-          { label: '转到子提交', hint: '←', disabled: !logCommits.some(item => item.repoId === commit.repoId && item.parents.includes(commit.hash)), run: () => goToChild(commit) }
-        ], event.clientX, event.clientY);
+        showCommitMenu(commit, event.clientX, event.clientY);
       });
       row.addEventListener('click', select);
 
       row.addEventListener('keydown', event => {
         if (event.key === 'Enter') select();
+        if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) {
+          event.preventDefault();
+          select();
+          const rect = row.getBoundingClientRect();
+          showCommitMenu(commit, rect.left + 15, rect.bottom);
+          return;
+        }
         if (event.key === 'ArrowRight') { event.preventDefault(); goToParent(commit); return; }
         if (event.key === 'ArrowLeft') { event.preventDefault(); goToChild(commit); return; }
         const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
@@ -630,6 +691,7 @@
     }
     spacer(logCommits.length - last);
     rows.replaceChildren(fragment);
+    if (rowHadFocus) (rows.querySelector('.selected-commit') || scroll).focus({ preventScroll: true });
     paintGraph(first);
   }
 
@@ -643,14 +705,20 @@
     if (key) send('selectCommit', { key });
   }
 
-  function logDate(seconds) {
+  function logDate(seconds, clipboard = false) {
     const date = new Date(seconds * 1000);
     const today = new Date();
     const yesterday = new Date(today);
     yesterday.setDate(today.getDate() - 1);
     const day = date.toDateString();
-    const prefix = day === today.toDateString() ? '今天' : day === yesterday.toDateString() ? '昨天' : '';
+    let prefix = '';
+    if (day === today.toDateString()) prefix = clipboard ? 'Today' : '今天';
+    else if (day === yesterday.toDateString()) prefix = clipboard ? 'Yesterday' : '昨天';
     return prefix ? `${prefix} ${formatDate(seconds).split(' ')[1]}` : formatDate(seconds);
+  }
+
+  function commitSummary(commit) {
+    return [commit.author, commit.message, logDate(commit.time, true)].join(' ');
   }
 
   function addRefs(container, decorations) {
@@ -717,7 +785,7 @@
         selectedFile = file.id;
         diff.disabled = false;
         showFileMenu(file, event);
-      }));
+      }, !group.browse));
     }
     if (!groups.length) list.append(element('div', 'detail-loading', '正在读取提交…'));
     expand.disabled = collapse.disabled = !list.querySelector('details');
@@ -764,7 +832,7 @@
   on('history', message => {
     const changedScope = ['repoId', 'ref', 'path'].some(field => history[field] !== message[field]);
     if (changedScope) { byId('log-scroll').scrollTop = 0; selectedRef = message.ref; }
-    const treeChanged = !!message.branches || message.repoId !== history.repoId;
+    const treeChanged = !!message.branches || message.repoId !== history.repoId || message.recent !== history.recent;
     history = { ...history, ...message, busy: false };
     if (message.filter) {
       author = message.filter.author;

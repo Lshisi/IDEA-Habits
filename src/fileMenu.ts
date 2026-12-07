@@ -304,22 +304,23 @@ export class FileMenu {
   }
 
   /* IDEA "New Tag": annotated when a message is given, lightweight otherwise. */
-  private async newTag(repo: NativeRepository): Promise<void> {
+  async newTag(repo: NativeRepository, revision?: string): Promise<void> {
     const tag = await vscode.window.showInputBox({
-      title: `新建标记 · ${name(repo)}`, prompt: '标记名称', placeHolder: 'v1.0.0', ignoreFocusOut: true,
+      title: `新建标签 · ${name(repo)}${revision ? ` · ${revision.slice(0, 8)}` : ''}`,
+      prompt: '标签名称', placeHolder: 'v1.0.0', ignoreFocusOut: true,
       validateInput: async value => {
         const candidate = value.trim();
-        if (!candidate) return '请输入标记名称。';
+        if (!candidate) return '请输入标签名称。';
         try { await this.git.run(repo, ['check-ref-format', `refs/tags/${candidate}`]); }
         catch (error) { return errorText(error); }
-        return await this.git.tagExists(repo, candidate) ? '已存在同名标记。' : undefined;
+        return await this.git.tagExists(repo, candidate) ? '已存在同名标签。' : undefined;
       }
     });
     if (!tag?.trim()) return;
-    const message = await vscode.window.showInputBox({ title: `新建标记 ${tag.trim()}`, prompt: '提交信息（留空则创建轻量标记）' });
+    const message = await vscode.window.showInputBox({ title: `新建标签 ${tag.trim()}`, prompt: '标签说明（留空则创建轻量标签）' });
     if (message === undefined) return;
     await this.hooks.finish([repo], await this.operations.each('创建标签', [repo], async repo => {
-      await this.git.createTag(repo, tag.trim(), message.trim()); return `已创建标记 ${tag.trim()}`;
+      await this.git.createTag(repo, tag.trim(), message.trim(), revision); return `已创建标签 ${tag.trim()}`;
     }));
   }
 

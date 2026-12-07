@@ -73,6 +73,9 @@ export interface BranchPushTarget {
   setUpstream: boolean;
 }
 
+/* IDEA's "Recent" branches: a local branch checked out in one repository, kept newest first. */
+export interface RecentCheckout { repoId: string; branch: string }
+
 export interface Commit {
   key: string;
   repoId: string;
@@ -81,6 +84,7 @@ export interface Commit {
   parents: string[];
   merge: boolean;
   author: string;
+  /* Author time in seconds: the date IDEA's log shows, which a rebase leaves unchanged. */
   time: number;
   refs: string;
   message: string;
@@ -188,11 +192,13 @@ export interface ChangeListState {
 export interface PushRequest {
   repo: NativeRepository;
   branch: Branch;
+  through?: string;
 }
 export interface PushPlan {
   repoId: string;
   repoName: string;
   branch: Branch;
+  through?: string;
   target: BranchPushTarget;
   remotes: string[];
   commits: Commit[];

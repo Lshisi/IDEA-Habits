@@ -22,7 +22,7 @@ export class PushView implements vscode.Disposable {
     this.busy = true; this.post();
     try {
       const plans: PushPlan[] = [];
-      for (const { repo, branch } of requests) {
+      for (const { repo, branch, through } of requests) {
         const remotes = await this.git.remotes(repo);
         if (!remotes.length) throw new Error(`${branch.repoName} 没有配置远端。`);
         const target = await this.git.branchPushTarget(repo, branch.ref);
@@ -32,7 +32,8 @@ export class PushView implements vscode.Disposable {
           if (!remote) return;
           target.remote = remote;
         }
-        plans.push({ repoId: repo.rootUri.toString(), repoName: branch.repoName, branch, target, remotes,
+        if (through) target.setUpstream = false;
+        plans.push({ repoId: repo.rootUri.toString(), repoName: branch.repoName, branch, through, target, remotes,
           commits: [], hasMore: false, selected: true });
       }
       this.requests = requests; this.plans = plans; this.limit = 100; this.details.clear();
@@ -69,10 +70,14 @@ export class PushView implements vscode.Disposable {
         const ref = `refs/remotes/${plan.target.remote}/${plan.target.destination.slice('refs/heads/'.length)}`;
         const branches = await this.git.branches(repo);
         const source = branches.find(branch => branch.ref === plan.branch.ref);
-        if (!source) { plan.error = '本地分支已不存在'; return; }
+        if (!source || (plan.through && !await this.git.isAncestor(repo, plan.through, source.commit))) {
+          plan.error = source ? '所选提交已不在本地分支上' : '本地分支已不存在';
+          plan.commits = []; plan.hasMore = false; plan.selected = false; return;
+        }
         plan.branch = source;
+        const end = plan.through || source.ref;
         const existing = branches.some(branch => branch.ref === ref);
-        const commits = await this.git.log(repo, existing ? `${ref}..${plan.branch.ref}` : plan.branch.ref, this.limit + 1,
+        const commits = await this.git.log(repo, existing ? `${ref}..${end}` : end, this.limit + 1,
           undefined, undefined, undefined, existing ? undefined : plan.target.remote);
         plan.commits = commits.slice(0, this.limit); plan.hasMore = commits.length > this.limit;
       }));
@@ -85,8 +90,9 @@ export class PushView implements vscode.Disposable {
     if (this.busy || this.operations.busy) return;
     const plans = this.plans.filter(plan => plan.selected && !plan.done && (!onlyId || plan.repoId === onlyId));
     if (!plans.length) throw new Error('请选择要推送的仓库。');
-    const details = plans.map(plan => `${plan.repoName}：${plan.branch.name} → ${plan.target.remote}/${plan.target.destination.slice(11)}` +
-      (tags.includes(plan.repoId) ? '（含全部标签）' : ''));
+    if ((force || mode) && plans.some(plan => plan.through)) throw new Error('推送至所选提交不支持强制推送或更新后重试。');
+    const details = plans.map(plan => `${plan.repoName}：${plan.branch.name}${plan.through ? `（截至 ${plan.through.slice(0, 8)}）` : ''}` +
+      ` → ${plan.target.remote}/${plan.target.destination.slice(11)}` + (!plan.through && tags.includes(plan.repoId) ? '（含全部标签）' : ''));
     const button = force ? '强制推送' : mode ? '更新并重试' : '推送';
     const choice = await vscode.window.showWarningMessage(force ? '强制推送这些分支？' : mode ? '更新当前分支并重试推送？' : '推送这些分支？',
       { modal: true, detail: details.join('\n') + (force ? '\n远端分支将被本地分支覆盖，远端已有的提交会丢失；仅当远端仍是上次获取时的提交时才会成功。' : '') }, button);
@@ -106,8 +112,8 @@ export class PushView implements vscode.Disposable {
               const ref = `refs/remotes/${plan.target.remote}/${plan.target.destination.slice(11)}`;
               await this.operations.updateOne(repo, mode, true, ref);
             }
-            await repo.push(plan.target.remote, `${plan.branch.ref}:${plan.target.destination}`, plan.target.setUpstream, force ? FORCE_WITH_LEASE : undefined);
-            if (tags.includes(plan.repoId)) await repo.push(plan.target.remote, 'refs/tags/*:refs/tags/*');
+            await repo.push(plan.target.remote, `${plan.through || plan.branch.ref}:${plan.target.destination}`, plan.target.setUpstream, force ? FORCE_WITH_LEASE : undefined);
+            if (!plan.through && tags.includes(plan.repoId)) await repo.push(plan.target.remote, 'refs/tags/*:refs/tags/*');
             plan.done = true;
           } catch (error) {
             plan.error = errorText(error);
@@ -146,7 +152,7 @@ export class PushView implements vscode.Disposable {
       const branch = data.branch.trim();
       if (!branch) throw new Error('请输入远端分支名称。');
       await this.git.validBranchName(this.request(plan.repoId).repo, branch);
-      const target: BranchPushTarget = { remote: data.remote, destination: `refs/heads/${branch}`, setUpstream: data.setUpstream === true };
+      const target: BranchPushTarget = { remote: data.remote, destination: `refs/heads/${branch}`, setUpstream: !plan.through && data.setUpstream === true };
       plan.target = target; plan.error = undefined; plan.rejected = false;
       await this.load(); return;
     }

@@ -3,8 +3,9 @@
   const { element, button, ideaIcon, fileIcon, statusClass } = window.ideaKit;
   const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-  /* `activate` previews the file's diff; `menu(file, event)` opens the context menu on the row. */
-  function tree(files, selected, activate, menu) {
+  /* `activate` previews the file's diff; `menu(file, event)` opens the context menu on the row. Folders start
+   * closed when the list covers a whole repository (`expanded` is false). */
+  function tree(files, selected, activate, menu, expanded = true) {
     const root = { folders: new Map(), files: [], count: files.length };
     for (const file of files) {
       const parts = file.path.split('/');
@@ -26,7 +27,7 @@
           child = only;
         }
         const group = element('details', 'file-group');
-        group.open = true;
+        group.open = expanded;
         const summary = element('summary');
         summary.append(ideaIcon('right'), ideaIcon('folder'), element('span', 'folder-name', name),
           element('span', 'folder-count', `${child.count} 个文件`));
@@ -43,7 +44,7 @@
         const row = button('', file.oldPath ? `${file.oldPath} → ${file.path}` : file.path, () => { choose(); activate(file.id); },
           'history-file' + (file.id === selected ? ' chosen' : ''));
         row.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); choose(); menu?.(file, event); });
-        row.append(fileIcon(file.path), element('span', `history-file-path ${statusClass(file.status)}`, name));
+        row.append(fileIcon(file.path), element('span', `history-file-path ${file.status ? statusClass(file.status) : ''}`, name));
         level.append(row);
       }
       return level;

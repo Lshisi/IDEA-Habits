@@ -2,9 +2,11 @@ import * as vscode from 'vscode';
 import { errorText } from './git';
 
 /* Shared shell for every webview view: codicons, style.css and ui.js. The page picks its renderer
- * from <body data-view>; it talks back with { type, ... } objects handled by the caller. */
+ * from <body data-view>; it talks back with { type, ... } objects handled by the caller. The message
+ * listener is returned and added to `subscriptions`, the extension's by default; a panel that is
+ * created per use passes its own. */
 export function attachWebview(context: vscode.ExtensionContext, view: { webview: vscode.Webview }, kind: string,
-  receive: (data: Record<string, unknown>) => Promise<void>): void {
+  receive: (data: Record<string, unknown>) => Promise<void>, subscriptions: vscode.Disposable[] = context.subscriptions): vscode.Disposable {
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
   view.webview.options = { enableScripts: true, localResourceRoots: [media] };
   const asset = (file: string) => view.webview.asWebviewUri(vscode.Uri.joinPath(media, file)).toString();
@@ -14,9 +16,9 @@ export function attachWebview(context: vscode.ExtensionContext, view: { webview:
       <link rel="stylesheet" href="${asset('codicon.css')}">
       <link rel="stylesheet" href="${asset('style.css')}"></head>
       <body data-view="${kind}"><div id="app"></div><script src="${asset('ui.js')}"></script></body></html>`;
-  view.webview.onDidReceiveMessage(async (data: unknown) => {
+  return view.webview.onDidReceiveMessage(async (data: unknown) => {
     if (!data || typeof data !== 'object' || !('type' in data) || typeof data.type !== 'string') return;
     try { await receive(data as Record<string, unknown>); }
     catch (error) { await vscode.window.showErrorMessage(`IDEA Habits：${errorText(error)}`); }
-  }, undefined, context.subscriptions);
+  }, undefined, subscriptions);
 }
