@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.8
+
+- Git Log commits: ⌘C / Ctrl+C copies the selected commit as `<author> <subject> <date>`, with `Today` and `Yesterday` for the last two days; ⌥⇧⌘C / Ctrl+Alt+Shift+C copies the revision number and F2 edits the message. The date column shows the author date, the date IDEA's log shows and a rebase leaves unchanged. A text selection in the row keeps the ordinary copy.
+- The commit menu follows IDEA's order: Copy Revision Number, Copy Commit Summary, Copy Commit Message, Create Patch, Cherry-pick, Checkout Revision, Show Repository at Revision, Compare with Local, Reset Current Branch to Here, Revert Commit, Undo Commit, Edit Commit Message, Fixup, Squash Into, Drop Commit, Interactive Rebase from Here, Push All up to Here, New Branch, New Tag, Go to Child and Go to Parent. Shift+F10 and the ContextMenu key open it from the keyboard.
+- Show Repository at Revision lists every file of the commit with folders closed and the files that differ from the working copy coloured; Compare with Local lists only the files that differ. A click opens the revision's file against the working file, which also fixes the empty right side of working-tree comparisons.
+- Edit Commit Message, Drop Commit, Fixup, Squash Into and Interactive Rebase apply to the checked-out branch: the commit has to be one of its ancestors, and the confirmation names the remote branches that already have it. Git's rebase todo and commit messages are edited in a webview panel; closing it cancels the rebase. Undo Commit moves the newest commit's changes into a changelist named after it and restores its message. Push All up to Here opens the push window with `<commit>:refs/heads/<target>`, without force push, retry, upstream or tags; New Tag creates the tag at the commit.
+- Status bar: a `Git` item left of the project name opens and hides the Git Log panel. `git.enableStatusBarSync` defaults to off, so VS Code's own Sync entry does not take its place.
+- Recent branches are ordered by checkout time across repositories, five per repository. Repository-wide file lists start with folders collapsed.
+
 ## 1.1.7
 
 - Git Log: ⌘/Ctrl+F goes to a hash, branch or tag (typed revisions such as `HEAD~3` work); → and ← on a commit row go to its parent and child, loading further pages when needed. A `Recent` group lists the last five checked-out branches per repository. Local branch menus gained Update, Push, Set Upstream and Unset Upstream. Commit tooltips include the message body.
