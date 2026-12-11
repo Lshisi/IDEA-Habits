@@ -139,32 +139,47 @@
       if (!scrollFrame) scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; paintRows(); });
       if (node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 24) loadMore();
     });
-    /* IDEA: ⌘C copies the selected commit's summary, ⌥⇧⌘C its revision number. Text the user selected in
-     * the row keeps the ordinary copy. */
-    const selectedText = () => window.getSelection()?.toString() ?? '';
+    app.addEventListener('keydown', event => {
+      if (event.key.toLowerCase() !== 'c' || !(mac ? event.metaKey : event.ctrlKey) || event.altKey !== event.shiftKey) return;
+      const text = focusedCopyText(event.altKey);
+      if (text === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      send('copyText', { text });
+    });
+    document.addEventListener('copy', event => {
+      const text = focusedCopyText();
+      if (text === undefined) return;
+      event.clipboardData.setData('text/plain', text);
+      event.preventDefault();
+    });
     log.addEventListener('keydown', event => {
+      if (event.key !== 'F2' || logTextSelected()) return;
       const commit = logCommits.find(item => item.key === activeCommit);
-      if (!commit || selectedText()) return;
-      if (event.key.toLowerCase() === 'c' && (mac ? event.metaKey : event.ctrlKey) && event.altKey === event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        send('copyText', { text: event.altKey ? commit.hash : commitSummary(commit) });
-      } else if (event.key === 'F2' && canRewrite(commit)) {
+      if (commit && canRewrite(commit)) {
         event.preventDefault();
         send('commitAction', { action: 'editMessage', key: commit.key });
       }
-    });
-    log.addEventListener('copy', event => {
-      const commit = logCommits.find(item => item.key === activeCommit);
-      if (!commit || selectedText()) return;
-      event.clipboardData.setData('text/plain', commitSummary(commit));
-      event.preventDefault();
     });
     new ResizeObserver(() => paintRows(true)).observe(log);
     applyColumns();
     for (const node of document.querySelectorAll('.col-resizer')) resizer(node, node.dataset.edge);
     buildSideToolbar();
     renderDetail();
+  }
+
+  function logTextSelected() {
+    const selection = window.getSelection();
+    return !!selection?.rangeCount && selection.getRangeAt(0).intersectsNode(byId('log-rows')) && !!selection.toString();
+  }
+
+  /* VS Code can dispatch a native copy event to the DOM text selection. Both copy paths use keyboard focus. */
+  function focusedCopyText(revision = false) {
+    const focused = document.activeElement;
+    if (focused?.matches('#branch-tree .branch-node')) return revision ? undefined : focused.dataset.branchName;
+    if (!focused?.closest('#log-scroll') || logTextSelected()) return;
+    const commit = logCommits.find(item => item.key === activeCommit);
+    if (commit) return revision ? commit.hash : commitSummary(commit);
   }
 
   function requestFilter() {
@@ -363,9 +378,11 @@
 
   function selectBranch(ref, node) {
     selectedRef = ref;
+    pendingFocus = '';
     const tree = byId('branch-tree');
-    tree.querySelector('.chosen')?.classList.remove('chosen');
+    for (const chosen of tree.querySelectorAll('.chosen')) chosen.classList.remove('chosen');
     node.classList.add('chosen');
+    node.focus({ preventScroll: true });
     for (const tool of app.querySelectorAll('.needs-selection')) tool.disabled = history.operationBusy || !ref;
   }
 
@@ -393,17 +410,12 @@
     const kindName = leaf.kind === 'tag' ? '标签' : leaf.kind === 'remote' ? '远程分支' : '分支';
     const node = button('', `${kindName} ${leaf.name}（${leaf.repos.join('、')}）`,
       () => selectBranch(leaf.ref, node), 'branch-node');
+    node.dataset.branchName = leaf.name;
     bindBranch(node, leaf.ref);
     node.addEventListener('contextmenu', event => { selectBranch(leaf.ref, node); branchMenu(leaf, event); });
     node.addEventListener('keydown', event => {
-      /* IDEA: select a branch, ⌘C copies its full name. */
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
-        event.preventDefault();
-        send('copyText', { text: leaf.name });
-      }
       if (event.key === 'F2' && leaf.kind === 'local') { event.preventDefault(); send('branchAction', { action: 'rename', ref: leaf.ref }); }
     });
-    node.addEventListener('copy', event => { event.clipboardData.setData('text/plain', leaf.name); event.preventDefault(); });
 
     if (localMaster(leaf) || leaf.currentRepos.length) {
       const icon = ideaIcon(localMaster(leaf) ? 'mainBranch' : 'currentBranch');
@@ -419,7 +431,10 @@
       node.dataset.tip += `\n当前检出：${leaf.currentRepos.join('、')}`;
     }
     if (isFavorite(leaf)) node.dataset.tip += '\n已收藏';
-    if (leaf.recent) node.dataset.tip += '\n最近检出';
+    if (leaf.recent) {
+      node.dataset.recent = '';
+      node.dataset.tip += '\n最近检出';
+    }
     for (const { repoName, upstream } of leaf.tracking) {
       if (!upstream) { node.dataset.tip += `\n${repoName} · 未配置上游`; continue; }
       const ref = upstream.ref.replace(/^refs\/(remotes|heads)\//, '');
@@ -484,8 +499,10 @@
       for (const node of tree.querySelectorAll('[data-ref]')) node.classList.toggle('chosen', node.dataset.ref === selectedRef);
       return;
     }
+    const focused = tree.contains(document.activeElement) && document.activeElement.closest('[data-ref]');
     tree.replaceChildren();
     const head = button('', '双击显示各仓库当前分支的日志', () => selectBranch('', head), 'branch-node branch-head');
+    head.dataset.branchName = 'HEAD';
     head.append(element('span', 'branch-label', 'HEAD（当前分支）'));
     bindBranch(head, '');
     if (!branchQuery && !favoritesOnly) tree.append(head);
@@ -503,6 +520,11 @@
       tree.append(branchGroup(label, label, open, inner => renderLevel(folderTree(entries), inner, kind), true));
     }
     if (!tree.children.length) tree.append(element('div', 'tree-empty', '没有匹配的分支'));
+    if (focused) {
+      const replacement = [...tree.querySelectorAll('[data-ref]')].find(node =>
+        node.dataset.ref === focused.dataset.ref && node.dataset.recent === focused.dataset.recent);
+      replacement?.focus({ preventScroll: true });
+    }
     for (const node of app.querySelectorAll('.needs-selection')) node.disabled = history.operationBusy || !selectedRef;
   }
 

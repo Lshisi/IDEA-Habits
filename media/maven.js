@@ -1,6 +1,6 @@
 /* IDEA's Maven tool window, rendered in the extension webview (body[data-view="maven"]).
  * Shared helpers come from window.ideaKit (media/common.js); Maven state lives here.
- * Every Maven run is a message to the extension host, which calls Maven for Java. */
+ * The extension host executes selected goals as tracked VS Code tasks. */
 (() => {
   'use strict';
   const kit = window.ideaKit;
@@ -10,11 +10,14 @@
   /* Codicon names for the row icons that are not image files (see maven.css for the image ones). */
   const CODEICONS = { gear: 'gear', plugin: 'extensions', goal: 'symbol-method', cloud: 'cloud' };
   let maven = { loading: true, roots: [], skipTests: false, offline: false };
-  let selected = '';
+  const selected = new Set();
+  let selectionAnchor = '';
+  let visibleNodes = new Map();
   let focusId = '';
 
   const persist = () => kit.persist({ mavenExpanded: [...expanded] });
   const run = (command, args) => send('command', { command: `ideaHabits.maven.${command}`, args });
+  const goalOf = node => node.phase || node.goal;
   const actionIcon = name => element('span', `mv-glyph mv-${name}`);
   const icon = name => element('span', `mv-icon mv-icon-${name}` + (CODEICONS[name] ? ` codicon codicon-${CODEICONS[name]}` : ''));
 
@@ -23,6 +26,11 @@
     node.setAttribute('aria-label', title);
     node.append(actionIcon(image));
     return node;
+  }
+
+  function selectedGoals() {
+    return [...visibleNodes.values()].filter(node => selected.has(node.id) && goalOf(node))
+      .map(node => ({ pomPath: node.pomPath, goal: goalOf(node) }));
   }
 
   function expandBranches(nodes) {
@@ -53,7 +61,12 @@
       return node;
     };
     const unlink = action('unlinkProject', 'remove', '取消链接 Maven 项目…');
-    const build = action('runGoal', 'run', '运行 Maven 构建…（选择项目与目标）');
+    const build = toolbarButton('run', '运行选中的 Maven 目标', () => {
+      const goals = selectedGoals();
+      if (goals.length) run('runSelection', [goals]);
+      else run('runGoal');
+    });
+    build.id = 'mv-run-selection';
     const dependencies = toolbarButton('dependencyAnalyzer', '分析 Maven 依赖（查看项目依赖树）', () => {
       const pomPath = byId('mv-tree').querySelector('.mv-row.selected')?.dataset.pomPath;
       run('showDependencies', pomPath ? [{ pomPath }] : []);
@@ -89,36 +102,68 @@
       { label: '显示有效 POM', run: () => run('effectivePom', pom) }, '-',
       { label: '取消链接 Maven 项目…', danger: true, run: () => run('unlinkProject', pom) }
     ];
-    if (node.kind === 'phase') return [{ label: `运行 '${node.label}'`, run: () => run('phase', [{ pomPath: node.pomPath, phase: node.phase }]) }, '-', open];
-    if (node.kind === 'goal') return [{ label: `运行 '${node.label}'`, run: () => run('goal', [{ pomPath: node.pomPath, goal: node.goal }]) }, '-', open];
+    if (goalOf(node)) {
+      const goals = selectedGoals();
+      const label = goals.length > 1 ? `运行所选 ${goals.length} 个目标` : `运行 '${node.label}'`;
+      return [{ label, run: () => run('runSelection', [goals]) }, '-', open];
+    }
     if (node.kind === 'plugin') return [{ label: '运行目标…', run: () => run('goal', pom) }, '-', open];
     return [];
   }
 
-  /* A click selects; on a branch it toggles, on a phase or goal it runs, like the native tree did. */
-  function activate(node) {
-    selected = node.id;
-    if ((node.children || []).length) {
-      if (expanded.has(node.id)) expanded.delete(node.id); else expanded.add(node.id);
-      renderTree();
-      return;
+  function paintSelection() {
+    for (const line of byId('mv-tree').querySelectorAll('.mv-row')) {
+      const active = selected.has(line.dataset.id);
+      line.classList.toggle('selected', active);
+      line.setAttribute('aria-selected', String(active));
     }
-    if (node.kind === 'phase') run('phase', [{ pomPath: node.pomPath, phase: node.phase }]);
-    else if (node.kind === 'goal') run('goal', [{ pomPath: node.pomPath, goal: node.goal }]);
-    else if (node.kind === 'plugin') run('goal', [{ pomPath: node.pomPath }]);
+    const count = selectedGoals().length;
+    const label = count ? `运行所选 ${count} 个 Maven 目标` : '运行 Maven 构建…（选择项目与目标）';
+    const build = byId('mv-run-selection');
+    build.dataset.tip = label;
+    build.setAttribute('aria-label', label);
+  }
+
+  function select(node, line, event) {
+    if (event.shiftKey && visibleNodes.has(selectionAnchor)) {
+      const order = [...visibleNodes.keys()];
+      const from = order.indexOf(selectionAnchor);
+      const to = order.indexOf(node.id);
+      if (!event.metaKey && !event.ctrlKey) selected.clear();
+      for (const id of order.slice(Math.min(from, to), Math.max(from, to) + 1)) selected.add(id);
+    } else if (event.metaKey || event.ctrlKey) {
+      if (selected.has(node.id)) selected.delete(node.id); else selected.add(node.id);
+      selectionAnchor = node.id;
+    } else {
+      selected.clear();
+      selected.add(node.id);
+      selectionAnchor = node.id;
+    }
+    line.focus({ preventScroll: true });
+    paintSelection();
+  }
+
+  function toggleBranch(node) {
+    if (expanded.has(node.id)) expanded.delete(node.id); else expanded.add(node.id);
     renderTree();
   }
 
-  function focusNeighbor(id, step) {
+  function activate(node) {
+    if (node.children?.length) toggleBranch(node);
+    else if (goalOf(node)) run('runSelection', [selectedGoals()]);
+    else if (node.kind === 'plugin') run('goal', [{ pomPath: node.pomPath }]);
+  }
+
+  function focusNeighbor(id, step, event) {
     const rows = [...byId('mv-tree').querySelectorAll('.mv-row')];
     const target = rows[rows.findIndex(line => line.dataset.id === id) + step];
-    if (target) target.focus();
+    if (target) select(visibleNodes.get(target.dataset.id), target, event);
   }
 
   function row(node, depth) {
     const children = node.children || [];
     const open = expanded.has(node.id);
-    const line = element('div', `mv-row mv-${node.kind}${selected === node.id ? ' selected' : ''}`);
+    const line = element('div', `mv-row mv-${node.kind}`);
     line.dataset.id = node.id;
     if (node.pomPath) line.dataset.pomPath = node.pomPath;
     line.tabIndex = 0;
@@ -138,23 +183,34 @@
       play.append(actionIcon('run'));
       line.append(play);
     }
-    line.addEventListener('click', () => activate(node));
+    line.addEventListener('click', event => {
+      if (event.target.closest('button, input') || event.detail > 1) return;
+      select(node, line, event);
+    });
+    line.addEventListener('dblclick', event => {
+      if (event.target.closest('button, input') || event.shiftKey || event.metaKey || event.ctrlKey) return;
+      activate(node);
+    });
     line.addEventListener('contextmenu', event => {
       event.preventDefault();
-      for (const other of byId('mv-tree').querySelectorAll('.mv-row.selected')) other.classList.remove('selected');
-      selected = node.id;
-      line.classList.add('selected');
+      if (!selected.has(node.id)) select(node, line, {});
+      else line.focus({ preventScroll: true });
       const items = rowMenu(node);
       if (items.length) showMenu(items, event.clientX, event.clientY);
     });
     line.addEventListener('keydown', event => {
       /* Keys pressed on the chevron or the inline ▷ belong to that button, which already handles them. */
       if (event.target !== line) return;
-      if (event.key === 'Enter') { event.preventDefault(); activate(node); }
-      else if (event.key === 'ArrowLeft' && open) { event.preventDefault(); activate(node); }
-      else if (event.key === 'ArrowRight' && children.length && !open) { event.preventDefault(); activate(node); }
-      else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); focusNeighbor(node.id, 1); }
-      else if (event.key === 'ArrowUp') { event.preventDefault(); focusNeighbor(node.id, -1); }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (!selected.has(node.id)) select(node, line, {});
+        activate(node);
+      }
+      else if (event.key === 'ArrowLeft' && open) { event.preventDefault(); toggleBranch(node); }
+      else if (event.key === 'ArrowRight' && children.length && !open) { event.preventDefault(); toggleBranch(node); }
+      else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { event.preventDefault(); focusNeighbor(node.id, 1, event); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); focusNeighbor(node.id, -1, event); }
       else if (event.key === ' ' && node.kind === 'profile') { event.preventDefault(); run('toggleProfile', [{ id: node.profile }]); }
     });
     return { line, open, children };
@@ -167,14 +223,18 @@
     const scroll = tree.scrollTop;
     const restoreFocus = tree.contains(document.activeElement);
     tree.replaceChildren();
+    visibleNodes = new Map();
     if (maven.loading) tree.append(empty('refresh', '正在扫描 pom.xml…', ''));
     else if (!maven.roots.length) tree.append(empty('folder-library', '工作区里没有 Maven 项目', '点击工具栏的 + 添加 pom.xml'));
     const walk = (node, depth) => {
+      visibleNodes.set(node.id, node);
       const { line, open, children } = row(node, depth);
       tree.append(line);
       if (open) for (const child of children) walk(child, depth + 1);
     };
     for (const root of maven.roots) walk(root, 0);
+    for (const id of selected) if (!visibleNodes.has(id)) selected.delete(id);
+    paintSelection();
     tree.scrollTop = scroll;
     if (restoreFocus && focusId) {
       const target = [...tree.querySelectorAll('.mv-row')].find(line => line.dataset.id === focusId);
@@ -190,7 +250,7 @@
   function buildMaven() {
     kit.app.innerHTML = `<main class="mv-layout">
       <div class="mv-toolbar" id="mv-toolbar" role="toolbar" aria-label="Maven"></div>
-      <div class="mv-tree" id="mv-tree" role="tree" aria-label="Maven 项目"></div>
+      <div class="mv-tree" id="mv-tree" role="tree" aria-label="Maven 项目" aria-multiselectable="true"></div>
     </main>`;
     byId('mv-tree').addEventListener('focusin', event => {
       const line = event.target.closest('.mv-row');

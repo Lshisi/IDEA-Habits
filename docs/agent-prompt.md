@@ -172,6 +172,13 @@ Gradle 项目追加（不写 Maven 那块；Gradle for Java `vscjava.vscode-grad
 - `launch.configurations`，只给确实能启动的项目生成，一个都识别不出来就不写这个键：
   - Spring Boot（有 `@SpringBootApplication`）：`java` 类型，`mainClass`、`projectName`（Maven 取 artifactId，Gradle 取 `settings.gradle` 里的项目名）、`cwd: "${workspaceFolder:<仓库名>}"`、`vmArgs: "-Dfile.encoding=UTF-8 -Dspring.output.ansi.enabled=always"`、`console: "integratedTerminal"`。
   - 其它有 `main` 的 Java 项目：同样 `java` 类型，`vmArgs` 只留 `-Dfile.encoding=UTF-8`，不要带 Spring 参数。
+  - Maven 项目再给每个启动类配一条 IDEA 的「启动前构建」任务，启动配置用 `preLaunchTask: "构建 <启动配置名>"` 指向它；`mainClass` 和 `projectName` 相同的启动配置共用同一条任务（VS Code 按这两个字段区分任务，只改 `label` 的第二条会被丢弃）。任务放在 `.code-workspace` 的 `tasks` 里：
+
+    ```json
+    { "label": "构建 <启动配置名>", "type": "ideaHabits.build", "mainClass": "<同启动配置的 mainClass>", "projectName": "<同启动配置的 projectName>" }
+    ```
+
+    它按调试器真正使用的类路径，只编译类路径上的工作区 Maven 工程，构建失败时中止启动。把编译交给 Maven（`java.autobuild.enabled` 和 `java.debug.settings.forceBuildBeforeLaunch` 都设为 `false`）时这一步必须有，否则语言服务重新导入项目后 `target/classes` 是空的。Gradle 项目不配。
   - 前端：按 `package.json` 的 `dev` 脚本（没有就用 `start`）生成一条 `node-terminal`，命令按 lock 文件选包管理器（`pnpm run dev` / `npm run dev` / `yarn dev`）。
   - Go / Python / .NET 等：需要对应的语言扩展，先问我装不装；不要编造字段。
   - Java 库、没有可启动入口的：不要编造配置。

@@ -9,6 +9,7 @@ import { ALL_BRANCHES, GitClient, errorText } from './git';
 import { addToGitignore } from './gitIgnore';
 import { Shelf } from './shelf';
 import { MavenTools } from './maven';
+import { MavenBuild } from './mavenBuild';
 import { MavenView } from './mavenTree';
 import { BranchAction, GitActions, RefRepo } from './actions';
 import { ChangeGroup, FILE_ACTIONS, FileAction, FileMenu } from './fileMenu';
@@ -19,6 +20,7 @@ import { GitOperations } from './gitOperations';
 import { GitEditor } from './gitEditor';
 import { PushView } from './push';
 import { GitStatus } from './gitStatus';
+import { MergeEditor } from './merge';
 
 type ViewKind = 'commit' | 'history';
 
@@ -101,6 +103,7 @@ class Controller implements vscode.Disposable {
   private readonly git: GitClient;
   private readonly shelf: Shelf;
   private readonly diff: SharedDiffEditor;
+  private readonly merge: MergeEditor;
   private readonly actions: GitActions;
   private readonly history: CommitHistory;
   private readonly fileMenu: FileMenu;
@@ -153,6 +156,7 @@ class Controller implements vscode.Disposable {
     this.git = new GitClient(api, output);
     this.changeLists = new ChangeLists(context.workspaceState);
     this.operations = new GitOperations(this.git, context.workspaceState, repos => this.operationChanged(repos), () => this.localBusy);
+    this.merge = new MergeEditor(context, this.git, this.operations);
     this.history = new CommitHistory(this.git, this.operations, new GitEditor(context, this.git));
     this.gitStatus = new GitStatus(this.git, () => [...this.repos.values()], (action, repos) => this.guard(() => this.statusAction(action, repos)));
     this.diff = new SharedDiffEditor(context.extensionUri, {
@@ -182,7 +186,9 @@ class Controller implements vscode.Disposable {
       rollback: groups => this.rollback(groups),
       shelve: groups => this.shelve(groups),
       showStashTab: () => this.showStashTab(),
-      showFileHistory: (repo, file) => this.showFileHistory(repo, file)
+      showFileHistory: (repo, file) => this.showFileHistory(repo, file),
+      resolve: repo => this.merge.showConflicts(repo),
+      resolveFile: (repo, file) => this.merge.open(repo, file)
     });
     this.draft = this.changeLists.active.message;
     this.recent = context.workspaceState.get<string[]>('recentMessages', []);
@@ -216,6 +222,7 @@ class Controller implements vscode.Disposable {
       vscode.commands.registerCommand('ideaHabits.diff.goToSource', () => this.diff.goToSource()),
       vscode.commands.registerCommand('ideaHabits.diff.save', () => this.diff.save()),
       vscode.commands.registerCommand('ideaHabits.refresh', async () => { await this.refreshAll(); await this.loadHistory(true); }),
+      vscode.commands.registerCommand('ideaHabits.resolveConflicts', () => this.guard(() => this.resolveConflicts())),
       vscode.commands.registerCommand('ideaHabits.layout', () => this.layout.apply()),
       vscode.commands.registerCommand('ideaHabits.restoreLayout', () => this.layout.restore()),
       vscode.commands.registerCommand('ideaHabits.rollback', () => this.guard(() => this.rollback(this.rowSelection.size ? this.fileGroups([...this.rowSelection]) : this.selectedChanges()))),
@@ -295,6 +302,18 @@ class Controller implements vscode.Disposable {
     const picked = await vscode.window.showQuickPick(repos.map(repo => ({ label: repoName(repo), description: repo.state.HEAD?.name,
       detail: repo.rootUri.fsPath, picked: true, repo })), { title, canPickMany: true, placeHolder: '选择本次操作的仓库' });
     return picked?.map(item => item.repo) ?? [];
+  }
+
+  /* IDEA "Resolve Conflicts…": the Conflicts dialog of the repository that owns the conflicts. */
+  private async resolveConflicts(): Promise<void> {
+    const repos = [...this.repos.values()].filter(repo => repo.state.mergeChanges.length);
+    if (!repos.length) {
+      void vscode.window.showInformationMessage('没有需要解决的冲突。');
+      return;
+    }
+    const picked = repos.length === 1 ? { repo: repos[0] } : await vscode.window.showQuickPick(
+      repos.map(repo => ({ label: repoName(repo), description: repo.state.HEAD?.name, repo })), { title: '解决冲突', placeHolder: '选择仓库' });
+    if (picked) await this.merge.showConflicts(picked.repo);
   }
 
   private async statusAction(action: GitStatusAction, repos: NativeRepository[]): Promise<void> {
@@ -1143,7 +1162,7 @@ class Controller implements vscode.Disposable {
   private async openChange(id: unknown): Promise<void> {
     const { repo, change } = this.findChange(id);
     if (change.conflict) {
-      await this.operations.resolve(repo, change.path);
+      await this.merge.open(repo, change.path);
       return;
     }
     await this.diff.open(workingDiff(this.api, this.git, repo, change));
@@ -1554,9 +1573,7 @@ class Controller implements vscode.Disposable {
         const repo = this.repos.get(data.repoId);
         if (!repo) return;
         if (data.action === 'resolve') {
-          const files = (await this.git.readState(repo)).changes.filter(file => file.conflict);
-          const selected = await vscode.window.showQuickPick(files.map(file => ({ label: file.path, file })), { title: `${repoName(repo)} · 解决冲突` });
-          if (selected) await this.operations.resolve(repo, selected.file.path);
+          await this.merge.showConflicts(repo);
         } else if (data.action === 'continue' || data.action === 'skip' || data.action === 'abort' || data.action === 'restore') {
           await this.finishGitAction([repo], await this.operations.resume(repo, data.action));
         } else if (data.action === 'revertResolved') await this.finishGitAction([repo], await this.operations.revertResolved(repo));
@@ -1684,6 +1701,7 @@ class Controller implements vscode.Disposable {
     for (const timer of this.saveRefreshTimers.values()) clearTimeout(timer);
     this.saveRefreshTimers.clear();
     this.diff.dispose();
+    this.merge.dispose();
     this.pushView.dispose();
     this.gitStatus.dispose();
     this.logCancellation?.cancel(); this.logCancellation?.dispose();
@@ -1818,6 +1836,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   registerNavigation(context, output);
   const maven = new MavenTools(context, text => output.appendLine(text));
   context.subscriptions.push(maven);
+  context.subscriptions.push(vscode.tasks.registerTaskProvider(MavenBuild.TYPE, new MavenBuild(maven, text => output.appendLine(text))));
   const mavenView = new MavenView(maven, context, text => output.appendLine(text));
   context.subscriptions.push(mavenView, vscode.window.registerWebviewViewProvider(MAVEN_PROJECTS_VIEW, mavenView));
   try { const workspace = await mavenView.refresh(); output.appendLine(`maven · ${workspace.projects.length} 个 pom.xml`); }

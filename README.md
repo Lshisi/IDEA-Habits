@@ -13,7 +13,7 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 
 - **Marketplace**: [IDEA Habits](https://marketplace.visualstudio.com/items?itemName=lshisi.idea-habits), or search for "IDEA Habits" in the Extensions view.
 - **From a release**: download the `.vsix` from [Releases](https://github.com/Lshisi/IDEA-Habits/releases) and run `code --install-extension idea-habits-<version>.vsix`.
-- Requires VS Code 1.148+ and the built-in Git extension. Maven actions go through [Maven for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-maven) (part of the Extension Pack for Java).
+- Requires VS Code 1.148+ and the built-in Git extension. Install [Maven for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-maven) for Maven settings, project import, and dependency analysis.
 - Pairs well with [IntelliJ IDEA Keybindings](https://marketplace.visualstudio.com/items?itemName=k--kato.intellij-idea-keybindings) and an IntelliJ theme such as Islands Dark.
 
 ## Features
@@ -52,7 +52,7 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 - With a commit selected, Cmd/Ctrl+C copies `author subject Today 10:57` in IDEA's format (`author subject 2026/12/4 16:21` for older commits); Option+Shift+Cmd+C / Ctrl+Alt+Shift+C copies the full revision number. The menu calls these Copy Commit Summary and Copy Revision Number; Shift+F10 opens the commit menu.
 - The commit menu follows IDEA: Checkout Revision, Show Repository at Revision, Compare with Local, Reset Current Branch to Here, Revert, Undo Commit, Edit Commit Message (F2), Fixup, Squash Into, Drop Commit, Interactively Rebase from Here, Push All up to Here, New Branch, New Tag, Create Patch, Cherry-pick, and Go to Parent / Child Commit. Show Repository at Revision lists every file of the commit in the detail pane, coloured where it differs from the working copy; Compare with Local lists only the files that differ. Click a file to diff that revision against the working file.
 - The actions that rewrite history work on the checked-out branch. Fixup and Squash Into fold every tracked local change into the selected commit, Squash Into with both messages; Edit Commit Message and Drop Commit rebase; Interactively Rebase from Here opens the todo list in an editor that accepts pick, reword, squash, fixup and drop. When a merge commit follows the selected one only the interactive rebase is offered, and it keeps the merges. Undo Commit puts the changes of the newest commit back into the Commit window, in a changelist named after the commit and with its message. Push All up to Here reviews and pushes the current branch only up to the selected commit. When a remote branch already has the commit, the confirmation says the next push must be forced.
-- Running Git tasks show progress in the native notification and Git Stat status bar. Commit and Log reserve their operation rows for conflicts and recovery: open the merge editor, accept yours or theirs (sides swap during a rebase), mark resolved, undo resolution with Revert Resolved (`git checkout -m`), then continue, skip or abort and restore saved local changes. A stash that conflicts while restoring remains available for inspection.
+- Running Git tasks show progress in the native notification and Git Stat status bar. Commit and Log reserve their operation rows for conflicts and recovery. **Resolve Conflicts** opens IDEA's Conflicts dialog: the conflicted files with per-file Yours / Theirs buttons, Resolve Automatically, Resolve Manually and Accept and Finish. The merge window is IDEA's three-sided view — Yours | Merge Result | Theirs — with non-conflicting changes applied automatically, per-change accept / append / ignore, the magic wand, Revert Resolution, F7 navigation, and Apply (Ctrl+Enter) or Accept Left / Right. Sides swap during a rebase; undo a resolution with Revert Resolved (`git checkout -m`), then continue, skip or abort and restore saved local changes. A stash that conflicts while restoring remains available for inspection.
 - The Commit window's `…` menu applies a patch from a file or the clipboard (`git apply`; nothing changes unless the whole patch fits).
 
 <p><img src="docs/branch-menu.png" width="620" alt="Branch context menu"></p>
@@ -71,8 +71,22 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 
 - The toolbar uses IDEA’s light and dark icons in their original order. `⟳` syncs projects and `▾` offers Sync All / Reload All. Generate Sources, Download Sources/Docs, Add / Unlink, Run Build, Execute Command, Offline and Skip Tests follow. With Skip Tests on, the button stays pressed and the `test` phase is struck through. On the right, the magnifier opens the project's dependency tree, the paired chevrons expand or collapse the whole tree, and the gear opens Maven settings.
 - Profiles, projects, Lifecycle (clean … deploy), Plugins with their goals, Repositories — including inherited plugins and nested modules; node titles follow the VS Code display language.
-- Click a phase or goal to run it; Execute Command accepts a new command or one of the recent ones; right-click a project: run, open pom.xml, effective POM, unlink (writes `maven.excludedFolders`; "Add Maven Projects" brings it back).
-- Everything runs through Maven for Java's terminal, so your `mvn`, `settings.xml` and options apply. Workspaces without any pom.xml get no Maven entry in the activity bar.
+- Click to select a phase or goal and double-click to run it. Shift-click selects a range. Run the selected goals with Enter, the Run button, or the context menu. Goals selected for the same POM run in one Maven invocation in tree order.
+- Builds run as VS Code tasks using your Maven executable or wrapper, settings file, and options. Each workspace folder accepts one build at a time. Execute Command accepts custom and recent commands. Workspaces without any pom.xml get no Maven entry in the activity bar.
+
+### Build before launch — IDEA's Before launch: Build
+
+- IDEA compiles the modules a run configuration uses before every run; the `ideaHabits.build` task brings that step to VS Code. Reloading the Maven projects in the language server empties `target/classes`, and with VS Code's own automatic build switched off nothing refills it, so the launch fails with `NoClassDefFoundError`. The build before launch fills the gap (it needs the Extension Pack for Java: Language Support for Java and Debugger for Java).
+- Add one task per main class to `tasks.json` or the `tasks` of the `.code-workspace` file, with the `mainClass` and `projectName` of its launch configuration, and point the configuration's `preLaunchTask` at the task's `label`. VS Code tells these tasks apart by `mainClass` and `projectName` and keeps only one of two that differ in `label` alone, so launch configurations that share a main class share one task:
+
+```json
+{ "label": "Build OrderApplication", "type": "ideaHabits.build", "mainClass": "com.example.shop.OrderApplication", "projectName": "shop-service" }
+```
+
+- The scope follows the real launch classpath: the task asks the Java language server for the same classpath the debugger launches with and runs `mvn -pl :module,… -am compile` in the Maven root of every workspace output folder on it. Projects loaded from a jar in the local repository are not built; a test output folder switches the step to `test-compile`.
+- Like IDEA's compiler the build writes debug information (`-Dmaven.compiler.debug=true`); an explicit `maven.compiler.debug` in `maven.executable.options` wins. The Maven executable, settings file, Skip Tests, Offline and profiles are shared with the Maven tool window.
+- A passing build only shows progress in the status bar. A failing one exits non-zero, VS Code aborts the launch and opens the step's terminal. Configurations of a compound launch queue their builds per folder and compile a shared module once. The × on the status bar entry or closing the task terminal cancels it and stops Maven.
+- A main class in test sources needs the tests compiled; with `-Dmaven.test.skip=true` the task asks to turn Skip Tests off first.
 
 ### IDEA-style layout
 
@@ -109,6 +123,8 @@ Other extensions cover one piece: a Git graph, a keymap. IDEA Habits covers the 
 | Update Project | ⌘T | Ctrl+T |
 | Push | ⌘⇧K | Ctrl+Shift+K |
 | Go to source from a diff | F4 (fn+F4 on media keys) | F4 |
+| Next / previous change in the merge window | F7 / ⇧F7 | F7 / Shift+F7 |
+| Apply the merge result | ⌘↵ | Ctrl+Enter |
 | Show Usages | ⌃⌥F7 | Ctrl+Alt+F7 |
 
 IntelliJ IDEA Keybindings supplies the rest of the IDEA keymap. On Windows and Linux, Ctrl+K is a chord prefix in VS Code, so IDEA Habits leaves it alone; add IDEA's defaults yourself in `keybindings.json`:

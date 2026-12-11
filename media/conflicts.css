@@ -1,0 +1,22 @@
+/* IDEA's Conflicts dialog (body[data-view="conflicts"]). */
+.conflicts-layout { display: flex; flex-direction: column; height: 100%; }
+.conflicts-description { padding: 12px 14px 6px; font-size: 12px; color: var(--muted); }
+.conflicts-toolbar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; }
+.conflicts-toolbar .secondary { display: inline-flex; align-items: center; gap: 5px; }
+.conflicts-auto-status { color: var(--vscode-testing-iconPassed, #629764); font-size: 12px; }
+.conflicts-table { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px; }
+.conflicts-table[hidden] { display: none; }
+.conflict-row { display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 2px 8px; border-radius: 4px; font-size: 12px; }
+.conflict-row:hover { background: var(--hover); }
+.conflict-row.active { background: var(--selection); }
+.conflict-name { flex: 0 0 auto; }
+.conflict-dir { flex: 1; min-width: 0; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.conflict-side { flex: none; padding: 2px 8px; border-radius: 3px; background: var(--vscode-button-secondaryBackground, #2d3035); color: var(--vscode-button-secondaryForeground, var(--fg)); border: 1px solid var(--line); font-size: 11px; }
+.conflict-side:hover { background: var(--vscode-button-secondaryHoverBackground, #383c42); }
+.conflicts-empty { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--vscode-testing-iconPassed, #629764); }
+.conflicts-empty[hidden] { display: none; }
+.conflicts-footer { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-top: 1px solid var(--line); }
+.conflicts-footer .toolbar-spacer { flex: 1; }
+.conflicts-footer .primary { background: var(--blue); color: var(--vscode-button-foreground, #fff); border-color: var(--vscode-button-border, transparent); }
+.conflicts-footer .secondary { background: var(--vscode-button-secondaryBackground, #2d3035); color: var(--vscode-button-secondaryForeground, var(--fg)); border-color: var(--line); }
+.conflicts-footer button { min-height: 29px; padding: 4px 12px; border-radius: 4px; white-space: nowrap; }

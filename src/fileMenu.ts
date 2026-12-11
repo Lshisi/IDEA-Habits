@@ -29,6 +29,9 @@ export interface FileMenuHooks {
   shelve(groups: ChangeGroup[]): Promise<void>;
   showStashTab(): Promise<void>;
   showFileHistory(repo: NativeRepository, file: string): Promise<void>;
+  /* IDEA "Resolve Conflicts…": the conflicts dialog, or the merge window for one file. */
+  resolve(repo: NativeRepository): Promise<void>;
+  resolveFile(repo: NativeRepository, file: string): Promise<void>;
 }
 
 type BranchPick = vscode.QuickPickItem & { branch?: Branch; create?: boolean };
@@ -65,7 +68,7 @@ export class FileMenu {
     if (action === 'refresh') { await this.hooks.refresh(); return; }
     if (action === 'unstash') { await this.hooks.showStashTab(); return; }
     if (action === 'resolve') {
-      for (const group of groups) for (const file of group.files.filter(file => file.conflict)) await this.operations.resolve(group.repo, file.path);
+      for (const repo of new Set(groups.map(group => group.repo))) await this.hooks.resolve(repo);
       return;
     }
     if (action === 'markResolved') {
@@ -166,7 +169,7 @@ export class FileMenu {
       case 'resetHead': await this.resetHead(repo); return;
       case 'unstash': await this.hooks.showStashTab(); return;
       case 'remotes': await this.remotes(repo); return;
-      case 'resolve': await this.operations.resolve(repo, file); return;
+      case 'resolve': await this.hooks.resolveFile(repo, file); return;
       case 'markResolved': await this.hooks.finish([repo], await this.operations.markResolved(repo, [file])); return;
       case 'refresh': await this.hooks.refresh(); return;
     }
@@ -202,7 +205,7 @@ export class FileMenu {
   /* IDEA "Show Diff" (the shared diff slot) and "Show Diff in New Tab" (its own tab every time). */
   private async diff(repo: NativeRepository, change: Change | undefined, action: 'diff' | 'diffNewTab', label: string): Promise<void> {
     if (!change) { await info(`${label} 没有本地改动。`); return; }
-    if (change.conflict) { await this.operations.resolve(repo, change.path); return; }
+    if (change.conflict) { await this.hooks.resolveFile(repo, change.path); return; }
     await this.hooks.openDiff(workingDiff(this.api, this.git, repo, change), action === 'diffNewTab');
   }
 

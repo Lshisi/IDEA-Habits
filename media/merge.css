@@ -1,0 +1,71 @@
+/* IDEA's three-sided merge window: Yours | Merge Result | Theirs. Loaded with diff.css, whose editor and
+ * line-number rules apply to the three editors. */
+#app {
+  display: flex;
+  flex-direction: column;
+  --row: calc(var(--vscode-editor-font-size, 14px) * 1.58);
+  --merge-left: var(--vscode-editorGutter-modifiedBackground, #6987ae);
+  --merge-right: var(--vscode-editorGutter-addedBackground, #629764);
+  --merge-conflict: var(--vscode-editorGutter-deletedBackground, #aa6262);
+  --merge-resolved: var(--vscode-testing-iconPassed, #629764);
+}
+.merge-tools, .merge-labels { display: flex; align-items: center; flex: none; min-height: 29px; }
+.merge-tools { padding: 2px 7px; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.merge-tools .tool-button { min-width: 23px; width: 23px; height: 23px; padding: 2px; }
+#status { white-space: nowrap; color: var(--muted); font-size: 12px; }
+#status.all-resolved { color: var(--merge-resolved); }
+#status.error { color: var(--vscode-errorForeground, #ed8796); }
+.merge-labels { display: grid; grid-template-columns: 1fr 1fr 1fr; min-height: 26px; border-bottom: 1px solid var(--line); }
+.merge-labels > div { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+.merge-labels .merge-path { color: var(--muted); overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.merge-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr) 1px minmax(0, 1fr) 14px; }
+.merge-body, .line-number { font-family: var(--vscode-editor-font-family, ui-monospace, monospace); font-size: var(--vscode-editor-font-size, 14px); line-height: var(--row); }
+.merge-pane { display: grid; grid-template-columns: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+.merge-divider { background: var(--line); }
+.merge-editor { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.numbers { position: relative; overflow: hidden; min-width: 0; color: var(--vscode-editorLineNumber-foreground, #737883); user-select: none; }
+#numbers-left, #numbers-center, #numbers-right { width: 52px; border-left: 1px solid var(--line); }
+.line-number { height: var(--row); white-space: pre; display: flex; align-items: center; justify-content: flex-end; padding: 0 7px; }
+.line-number.current-line { color: var(--vscode-editorLineNumber-activeForeground, var(--fg)); }
+
+/* Changed ranges: the side's colour in its own pane, the conflict colour in the result until it is resolved. */
+.merge-changed.left { background: color-mix(in srgb, var(--merge-left) 20%, transparent); box-shadow: inset 2px 0 0 var(--merge-left); }
+.merge-changed.right { background: color-mix(in srgb, var(--merge-right) 20%, transparent); box-shadow: inset -2px 0 0 var(--merge-right); }
+.merge-changed.conflict { background: color-mix(in srgb, var(--merge-conflict) 22%, transparent); box-shadow: inset 2px 0 0 var(--merge-conflict); }
+.merge-changed.resolved { background: color-mix(in srgb, var(--merge-resolved) 12%, transparent); box-shadow: inset 2px 0 0 color-mix(in srgb, var(--merge-resolved) 55%, transparent); }
+
+/* IDEA's accept, ignore and magic-wand actions sit at the first line of each change. */
+.merge-actions { display: inline-flex; align-items: center; gap: 1px; margin-right: 5px; vertical-align: middle; }
+.merge-action { display: inline-grid; place-items: center; width: 17px; height: 17px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--muted); }
+.merge-action .codicon { font-size: 14px; }
+.merge-action:hover { background: var(--hover); color: var(--fg); }
+.merge-action.left { color: var(--merge-left); }
+.merge-action.right { color: var(--merge-right); }
+.merge-action.auto { color: var(--vscode-textLink-foreground, #548af7); }
+.merge-action.ignore { color: var(--merge-conflict); }
+.merge-action.reset { color: var(--merge-resolved); }
+
+#overview { position: relative; overflow: hidden; border-left: 1px solid var(--line); --min-mark: 6px; }
+.overview-marker.left { --edge: var(--merge-left); }
+.overview-marker.right { --edge: var(--merge-right); }
+.overview-marker.conflict { --edge: var(--merge-conflict); }
+.overview-marker.resolved { --edge: color-mix(in srgb, var(--merge-resolved) 65%, transparent); }
+
+.merge-notice { flex: 1; display: grid; place-items: center; padding: 40px 15px; text-align: center; color: var(--muted); }
+.merge-body[hidden], .merge-notice[hidden] { display: none; }
+
+.merge-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
+.merge-footer-side, .merge-footer-main { display: flex; align-items: center; gap: 7px; }
+.merge-footer button, .merge-dialog button { min-height: 29px; padding: 4px 12px; border-radius: 4px; white-space: nowrap; }
+.merge-footer .primary, .merge-dialog .primary { background: var(--blue); color: var(--vscode-button-foreground, #fff); border-color: var(--vscode-button-border, transparent); }
+.merge-footer .primary:hover:not(:disabled), .merge-dialog .primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground, #467ff2); }
+.merge-footer .primary.danger, .merge-dialog .primary.danger { background: var(--vscode-errorForeground, #ed8796); color: var(--vscode-button-foreground, #fff); }
+.merge-footer .secondary, .merge-dialog .secondary { background: var(--vscode-button-secondaryBackground, #2d3035); color: var(--vscode-button-secondaryForeground, var(--fg)); border-color: var(--line); }
+.merge-footer .secondary:hover:not(:disabled), .merge-dialog .secondary:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, #383c42); }
+
+.merge-dialog { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .45); }
+.merge-dialog[hidden] { display: none; }
+.merge-dialog-box { width: min(430px, 100%); padding: 16px; border: 1px solid var(--vscode-editorWidget-border, var(--line)); border-radius: 6px; background: var(--vscode-editorWidget-background, var(--bg)); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
+.merge-dialog-box h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.merge-dialog-box p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.merge-dialog-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 16px; }

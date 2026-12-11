@@ -255,10 +255,6 @@ export class GitOperations {
     });
   }
 
-  async resolve(repo: NativeRepository, file: string): Promise<void> {
-    await vscode.commands.executeCommand('git.openMergeEditor', this.git.fileUri(repo, file));
-  }
-
   async markResolved(repo: NativeRepository, files: string[]): Promise<string> {
     return this.each('标记冲突已解决', [repo], async repo => {
       await this.git.saveChanges(repo, files.map(path => ({ path })));
@@ -269,6 +265,25 @@ export class GitOperations {
     });
   }
 
+  /* IDEA's merge window "Apply": the merged result replaces the working file and is staged, which resolves it.
+   * A file both sides deleted is removed instead of being written back empty. */
+  async applyMerge(repo: NativeRepository, file: string, content: string, remove = false): Promise<void> {
+    await this.git.saveChanges(repo, [{ path: file }]);
+    if (remove) {
+      await this.git.run(repo, ['rm', '-f', '--', file], undefined, false);
+    } else {
+      const uri = this.git.fileUri(repo, file);
+      const document = await vscode.workspace.openTextDocument(uri);
+      const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(uri, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)),
+        content.replace(/\r\n?/g, '\n').replace(/\n/g, eol));
+      if (!await vscode.workspace.applyEdit(edit)) throw new Error(`无法写入合并结果：${file}`);
+      if (!await document.save()) throw new Error(`无法保存文件：${file}`);
+    }
+    await this.markResolved(repo, [file]);
+  }
+
   /* IDEA "Accept Yours" / "Accept Theirs": one side of each conflicted file, which is then resolved. Git calls the
    * commits being replayed "theirs" during a rebase, so there IDEA's sides are the other way round. */
   async accept(repo: NativeRepository, files: string[], side: 'ours' | 'theirs'): Promise<string> {
@@ -276,8 +291,18 @@ export class GitOperations {
     return this.each(action, [repo], async repo => {
       await this.git.saveChanges(repo, files.map(path => ({ path })));
       const rebase = (await this.git.operation(repo)) === 'rebase';
-      const version = (side === 'ours') !== rebase ? '--ours' : '--theirs';
-      await this.git.run(repo, ['checkout', version, '--pathspec-from-file=-', '--pathspec-file-nul'], nul(files), false);
+      const stage = (side === 'ours') !== rebase ? 2 : 3;
+      const version = stage === 2 ? '--ours' : '--theirs';
+      /* A deleted side has no stage: accepting it removes the file instead of checking it out. */
+      const present: string[] = [];
+      const missing: string[] = [];
+      for (const file of files) {
+        const stages = await this.git.conflictStages(repo, file);
+        if (!stages.length) throw new Error(`${file} 已不再处于冲突状态。`);
+        stages.includes(stage) ? present.push(file) : missing.push(file);
+      }
+      if (present.length) await this.git.run(repo, ['checkout', version, '--pathspec-from-file=-', '--pathspec-file-nul'], nul(present), false);
+      if (missing.length) await this.git.run(repo, ['rm', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(missing), false);
       await this.git.run(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], nul(files), false);
       const id = repo.rootUri.toString();
       this.resolved.set(id, new Set([...this.resolved.get(id) ?? [], ...files]));

@@ -3,6 +3,7 @@ import { copyFile, rm } from 'node:fs/promises';
 
 await rm(new URL('../dist/', import.meta.url), { recursive: true, force: true });
 await build({ entryPoints: ['webview/diffView.js'], bundle: true, minify: true, target: 'es2022', outfile: 'dist/diffView.js' });
+await build({ entryPoints: ['webview/mergeView.js'], bundle: true, minify: true, target: 'es2022', outfile: 'dist/mergeView.js' });
 await build({
   entryPoints: ['src/extension.ts'],
   bundle: true,

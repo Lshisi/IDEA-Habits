@@ -12,7 +12,7 @@
 
 - **插件市场**：[IDEA Habits](https://marketplace.visualstudio.com/items?itemName=lshisi.idea-habits)，或在扩展视图搜索 "IDEA Habits"。
 - **从 Release 安装**：在 [Releases](https://github.com/Lshisi/IDEA-Habits/releases) 下载 `.vsix`，执行 `code --install-extension idea-habits-<版本>.vsix`。
-- 需要 VS Code 1.148+ 和内置 Git 扩展。Maven 操作通过 [Maven for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-maven) 执行（Java 扩展包里自带）。
+- 需要 VS Code 1.148+ 和内置 Git 扩展。Maven 设置、项目导入和依赖分析使用 [Maven for Java](https://marketplace.visualstudio.com/items?itemName=vscjava.vscode-maven)（Java 扩展包自带）。
 - 建议搭配 [IntelliJ IDEA Keybindings](https://marketplace.visualstudio.com/items?itemName=k--kato.intellij-idea-keybindings) 和 IntelliJ 主题（例如 Islands Dark）。
 
 ## 功能
@@ -51,7 +51,7 @@
 - 选中提交后按 ⌘/Ctrl+C，按 IDEA 的格式复制「作者 标题 今天 10:57」，更早的提交是「作者 标题 2026/12/4 16:21」；⌥⇧⌘C / Ctrl+Alt+Shift+C 复制完整版本号。右键菜单对应「复制提交摘要」和「复制修订版本号」，Shift+F10 打开提交的右键菜单。
 - 提交右键菜单与 IDEA 一致：检出修订、显示该版本的仓库、与本地比较、将当前分支重置到这里、还原、撤销提交、编辑提交说明（F2）、并入提交（Fixup）、压缩并入提交（Squash Into）、丢弃提交、从此处交互式变基、推送至此处、新建分支、新建标签、创建补丁、拣选，以及转到父 / 子提交。「显示该版本的仓库」在右侧列出该提交的全部文件，与本地不同的文件带颜色；「与本地比较」只列出有差异的文件。点文件查看该版本与本地文件的差异。
 - 改写提交的操作只作用于当前检出的分支。Fixup 和 Squash Into 把所有已跟踪文件的改动并入选中提交，Squash Into 会把两段说明合在一起；编辑说明和丢弃提交通过变基完成；「从此处交互式变基」在编辑器里打开变基列表，支持 pick、reword、squash、fixup、drop。所选提交之后有合并提交时只有交互式变基可用，它会保留合并提交。撤销提交把最新一条提交的改动放回提交面板，并建一个以提交标题命名的变更列表、恢复提交说明。推送至此处只审阅并推送当前分支到所选提交为止的部分。远端分支已包含所选提交时，确认框会提示之后需要强制推送。
-- 普通 Git 操作的进度显示在原生通知和 Git Stat 状态栏。提交和日志面板中的操作栏用于冲突和恢复：冲突文件可打开合并编辑器、接受己方或对方（变基时两侧对调）并标记已解决，「还原已解决」把已标记解决的文件重新变回冲突；随后继续、跳过或中止变基、拣选和还原，合并可继续或中止。恢复本地修改时发生冲突会保留原贮藏，检查解决后可结束恢复。
+- 普通 Git 操作的进度显示在原生通知和 Git Stat 状态栏。提交和日志面板中的操作栏用于冲突和恢复。「解决冲突」打开 IDEA 的冲突对话框：列出冲突文件，每个文件可直接选择「您的版本」或「他们的版本」，也可以自动解决、手动解决，全部解决后「接受并完成」。合并窗口是 IDEA 的三栏视图——您的版本 | 合并结果 | 他们的版本——无冲突更改自动应用，每处更改可接受、追加或忽略，支持魔棒自动解决、还原已解决、F7 切换，Ctrl+Enter 应用，或直接接受左侧/右侧。变基时两侧对调；「还原已解决」把已标记解决的文件重新变回冲突，随后继续、跳过或中止并恢复保存的本地修改。恢复本地修改时发生冲突会保留原贮藏，检查解决后可结束恢复。
 - 提交面板的 `…` 菜单可从文件或剪贴板应用补丁（`git apply`，整个补丁不能套用时什么也不改）。
 
 <p><img src="docs/branch-menu.png" width="620" alt="分支右键菜单"></p>
@@ -70,8 +70,22 @@
 
 - 工具栏使用 IDEA 原版深浅色图标。`⟳` 同步项目，`▾` 可选「同步所有 / 重新加载所有」。往右依次是生成源代码、下载源代码或文档、添加和取消链接、运行构建、执行命令、离线模式、跳过测试。启用跳过测试时，按钮保持按下，`test` 阶段带删除线。右侧的放大镜打开项目依赖树，两组双箭头分别全部展开和折叠 Maven 树，齿轮打开 Maven 设置。
 - Profiles、项目、Lifecycle（生存期：clean … deploy）、Plugins 及其 goals、Repositories——包括父 POM 继承的插件和嵌套模块；节点名跟随 VS Code 界面语言。
-- 点阶段或 goal 直接运行；执行命令时可输入新命令或选择最近执行的；右键项目：运行、打开 pom.xml、有效 POM、取消链接（写入 `maven.excludedFolders`，「添加 Maven 项目」会再把它加回来）。
-- 所有执行都经由 Maven for Java 的终端，沿用你的 `mvn`、`settings.xml` 和选项。工作区没有 pom.xml 时活动栏不出现 Maven 入口。
+- 单击选中阶段或目标，双击执行。`Shift` + 左键连续多选，用工具栏运行按钮、右键菜单或 `Enter` 执行所选目标。同一个 POM 的目标按树中顺序合成一条 Maven 命令。
+- 构建通过 VS Code 任务运行，沿用 Maven 可执行文件或 Wrapper、`settings.xml` 和配置选项。同一个工作区文件夹已有构建时忽略新请求。「执行命令」支持输入新命令或选择最近执行的命令。工作区没有 `pom.xml` 时活动栏不出现 Maven 入口。
+
+### 启动前构建 — IDEA 的 Before launch · Build
+
+- IDEA 每次运行前先编译启动配置用到的模块；`ideaHabits.build` 任务把这个步骤带进 VS Code。语言服务重新导入 Maven 项目时会清空 `target/classes`，关掉 VS Code 自己的自动构建后就没有人再编译它，启动只会得到 `NoClassDefFoundError`；启动前构建把缺的这一步补上（需要 Java 扩展包：Language Support for Java 和 Debugger for Java）。
+- 在 `tasks.json` 或 `.code-workspace` 的 `tasks` 里为每个启动类写一条任务，`mainClass`、`projectName` 与 launch.json 里启动配置的相同，再让启动配置的 `preLaunchTask` 指向任务的 `label`。VS Code 按 `mainClass` 和 `projectName` 区分这类任务，定义相同、只是 `label` 不同的任务只保留一条，所以同一个启动类的多个启动配置共用同一条任务：
+
+```json
+{ "label": "构建 OrderApplication", "type": "ideaHabits.build", "mainClass": "com.example.shop.OrderApplication", "projectName": "shop-service" }
+```
+
+- 范围跟着真实的启动类路径走：任务向 Java 语言服务要调试器启动时使用的同一份类路径，类路径上的工作区输出目录属于哪些 Maven 模块，就在各自的 Maven 根工程执行 `mvn -pl :模块,… -am compile`。依赖从本地仓库的 jar 加载的工程不会多编，类路径里有测试输出时改用 `test-compile`。
+- 和 IDEA 的编译器一样带调试信息（`-Dmaven.compiler.debug=true`）；`maven.executable.options` 里显式写的 `maven.compiler.debug` 优先。Maven 可执行文件、`settings.xml`、跳过测试、离线和 Profile 与 Maven 工具窗共用同一套配置。
+- 构建成功时只在状态栏显示进度；失败时任务以非零码退出，VS Code 中止启动并打开这一步的终端。联合调试同时启动多个配置时，同一个文件夹的构建排队执行，共用的模块只编译一次。点状态栏的 × 或关闭任务终端即取消，Maven 进程随之结束。
+- 启动类在测试源码里时需要编译测试代码，`-Dmaven.test.skip=true` 会让任务提示先关掉 Maven 工具窗的「跳过测试」。
 
 ### IDEA 式布局
 
@@ -108,6 +122,8 @@
 | 更新项目 | ⌘T | Ctrl+T |
 | 推送 | ⌘⇧K | Ctrl+Shift+K |
 | 从差异跳转到源文件 | F4（功能键用作媒体键时按 fn+F4） | F4 |
+| 合并窗口中下一处 / 上一处更改 | F7 / ⇧F7 | F7 / Shift+F7 |
+| 应用合并结果 | ⌘↵ | Ctrl+Enter |
 | 显示用法 | ⌃⌥F7 | Ctrl+Alt+F7 |
 
 其余 IDEA 快捷键由 IntelliJ IDEA Keybindings 提供。Windows / Linux 上 Ctrl+K 是 VS Code 的组合键前缀，所以 IDEA Habits 不碰它；想用 IDEA 的默认值，自己在 `keybindings.json` 里加：

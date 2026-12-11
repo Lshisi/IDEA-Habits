@@ -2,7 +2,7 @@
   "name": "idea-habits",
   "displayName": "IDEA Habits",
   "description": "Keep your IntelliJ IDEA habits in VS Code: Commit tool window with changelists, Git Log with branch tree and graph, Maven tool window, IDEA-style layout and project switching.",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "publisher": "lshisi",
   "license": "MIT",
   "engines": {
@@ -105,6 +105,11 @@
         "command": "ideaHabits.gitStatus",
         "title": "Git Stat：仓库状态与操作",
         "category": "IDEA Habits"
+      },
+      {
+        "command": "ideaHabits.resolveConflicts",
+        "title": "解决冲突…",
+        "category": "Git"
       },
       {
         "command": "ideaHabits.layout",
@@ -1415,6 +1420,24 @@
       {
         "id": "ideaHabits.branchMenu",
         "label": "分支"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "ideaHabits.build",
+        "required": [
+          "mainClass"
+        ],
+        "properties": {
+          "mainClass": {
+            "type": "string",
+            "markdownDescription": "启动类的全限定名，与 launch.json 里该启动配置的 `mainClass` 相同。VS Code 按 `mainClass` 和 `projectName` 区分这类任务，启动类相同的启动配置共用同一条任务。"
+          },
+          "projectName": {
+            "type": "string",
+            "markdownDescription": "启动类所在的 Java 工程（Maven 的 artifactId），与 launch.json 里的 `projectName` 相同；工作区里有重名类时必填。"
+          }
+        }
       }
     ],
     "description": "IDEA-style Commit tool window, Git Log, Maven tool window, workbench layout and project switching for developers who know IntelliJ IDEA.",

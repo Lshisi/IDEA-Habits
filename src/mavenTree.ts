@@ -2,13 +2,12 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { attachWebview } from './webview';
 import { discover, knownGoals, pluginPrefix, PomPlugin, PomProject, PomRepository, PomWorkspace } from './pom';
-import { MavenTools } from './maven';
+import { MAVEN_PHASES, MavenTools } from './maven';
 
 const MAVEN_VIEW = 'ideaHabits.mavenProjects';
 // Set once the scan is done: the view's `when` and the layout step read it, so a workspace without
 // any pom.xml gets no Maven entry in the activity bar.
 export const MAVEN_CONTEXT_KEY = 'ideaHabitsMavenProjects';
-const PHASES = ['clean', 'validate', 'compile', 'test', 'package', 'verify', 'install', 'site', 'deploy'];
 const CENTRAL: PomRepository = { id: 'central', url: 'https://repo.maven.apache.org/maven2' };
 
 // IDEA's node titles follow the IDE language; phases and goals keep their Maven names.
@@ -40,8 +39,7 @@ export interface TreeNode {
 
 const label = (project: PomProject) => project.name || project.artifactId;
 
-// IDEA's Maven tool window as a webview view: toolbar, tree, strikethrough and selection are drawn
-// by media/maven.js; every Maven run still goes through the commands of Maven for Java.
+// The Maven tool window renders its toolbar, tree and selection in media/maven.js.
 export class MavenView implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly subscriptions: vscode.Disposable[] = [];
   private view?: vscode.WebviewView;
@@ -148,7 +146,7 @@ export class MavenView implements vscode.WebviewViewProvider, vscode.Disposable 
         return {
           id: `${key}:plugin:${plugin.groupId}:${plugin.artifactId}`, kind: 'plugin', icon: 'plugin',
           label: plugin.artifactId, description: plugin.version, pomPath,
-          tooltip: `${plugin.groupId}:${plugin.artifactId}${goals ? '' : '\n点击输入要执行的插件目标'}`,
+          tooltip: `${plugin.groupId}:${plugin.artifactId}${goals ? '' : '\n双击输入要执行的插件目标'}`,
           children: goals?.map((goal): TreeNode => ({
             id: `${key}:goal:${prefix}:${goal}`, kind: 'goal', icon: 'goal', label: goal, pomPath,
             goal: `${prefix}:${goal}`, tooltip: `${prefix}:${goal}`
@@ -165,7 +163,7 @@ export class MavenView implements vscode.WebviewViewProvider, vscode.Disposable 
         id: key, kind: 'project', icon: 'project', label: owner, pomPath,
         tooltip: `${project.groupId}:${project.artifactId}:${project.version || '?'}\n${pomPath}`,
         children: [
-          menu('lifecycle', titles.lifecycle, 'folderGear', PHASES.map(phaseNode)),
+          menu('lifecycle', titles.lifecycle, 'folderGear', MAVEN_PHASES.map(phaseNode)),
           menu('plugins', titles.plugins, 'folderGear', pluginNodes),
           menu('repositories', titles.repositories, 'folderMaven', repositories),
           ...modules

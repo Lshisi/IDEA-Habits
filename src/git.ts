@@ -17,6 +17,23 @@ export const nul = (paths: string[]): string => paths.join('\0') + '\0';
 /* What "put these files back" means per file: HEAD version, removal of a file new to Git, or deletion of an untracked one. */
 export interface RevertPlan { head: string[]; staged: string[]; untracked: string[] }
 
+/* The three index stages of an unmerged path; a missing stage is a side that deleted the file. */
+export interface MergeSides { base?: string; ours?: string; theirs?: string; binary: boolean }
+
+function decodeBlob(bytes: Buffer): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le').replace(/^\uFEFF/, '');
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const text = Buffer.from(bytes.subarray(2));
+    for (let index = 0; index + 1 < text.length; index += 2) {
+      const swap = text[index];
+      text[index] = text[index + 1];
+      text[index + 1] = swap;
+    }
+    return text.toString('utf16le').replace(/^\uFEFF/, '');
+  }
+  return bytes.toString('utf8').replace(/^\uFEFF/, '');
+}
+
 export function revertPlan(changes: Change[]): RevertPlan {
   const plan: RevertPlan = { head: [], staged: [], untracked: [] };
   for (const change of changes) {
@@ -540,6 +557,38 @@ export class GitClient {
       throw new Error('文件路径不在所选仓库内。');
     }
     return vscode.Uri.file(absolute);
+  }
+
+  async mergeSides(repo: NativeRepository, file: string): Promise<MergeSides> {
+    const listing = (await this.execRaw(repo, ['ls-files', '-u', '-z', '--', file])).toString('utf8');
+    const stages = new Map<number, string>();
+    for (const record of listing.split('\0')) {
+      const match = /^(\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(record);
+      if (match) stages.set(Number(match[3]), match[2]);
+    }
+    let binary = false;
+    const read = async (stage: number): Promise<string | undefined> => {
+      const hash = stages.get(stage);
+      if (!hash) return undefined;
+      const bytes = await this.execRaw(repo, ['cat-file', 'blob', hash]);
+      if (bytes.subarray(0, 8192).includes(0)) {
+        binary = true;
+        return undefined;
+      }
+      return decodeBlob(bytes);
+    };
+    const [base, ours, theirs] = await Promise.all([read(1), read(2), read(3)]);
+    return { base, ours, theirs, binary };
+  }
+
+  async conflictStages(repo: NativeRepository, file: string): Promise<number[]> {
+    const listing = (await this.run(repo, ['ls-files', '-u', '-z', '--', file])).split('\0');
+    const stages = new Set<number>();
+    for (const record of listing) {
+      const match = /^(\d+) ([0-9a-f]+) (\d)\t/.exec(record);
+      if (match) stages.add(Number(match[3]));
+    }
+    return [...stages];
   }
 }
 

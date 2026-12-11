@@ -390,10 +390,18 @@
         const repoRow = `${repo.id}:${group.key}`;
         const expanded = !collapsed.has(repoRow);
         const header = changeGroupRow('repo-header', repoRow, 2, expanded, repo.changes, group.key);
+        const repoName = element('span', 'repo-name', repo.name);
+        /* 双击仓库名称切换该仓库分组，单击箭头仍由原有控件处理。 */
+        repoName.addEventListener('dblclick', event => {
+          event.stopPropagation();
+          if (collapsed.has(repoRow)) collapsed.delete(repoRow);
+          else collapsed.add(repoRow);
+          rerenderChanges();
+        });
         header.append(caret(expanded, `${repo.id}:${group.key}`, collapsed, rerenderChanges),
           checkbox(validFiles.length > 0 && count === validFiles.length, count > 0 && (count < validFiles.length || validFiles.some(file => partial.has(file.id))),
             checked => send('select', { ids: validFiles.map(file => file.id), checked }), state.busy || !validFiles.length),
-          element('span', `repo-square color-${repo.index % 8}`), element('span', 'repo-name', repo.name),
+          element('span', `repo-square color-${repo.index % 8}`), repoName,
           element('span', 'muted repo-count', `${repo.changes.length} 个文件`));
         const badge = element('span', 'branch-badge', repo.branch);
         badge.dataset.tip = repo.branch;

@@ -1,13 +1,16 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { discover } from './pom';
+import { discover, readPom } from './pom';
+import { MavenGoal, MavenRunner } from './mavenRunner';
 
 const MAVEN_EXTENSION = 'vscjava.vscode-maven';
 const SKIP_TESTS_OPTION = '-Dmaven.test.skip=true';
 const OFFLINE_OPTION = '-o';
 const SKIP_TESTS_PATTERN = /^-D(maven\.test\.skip|skipTests)(=|$)/;
 const RECENT_GOALS = 'mavenRecentGoals';
+const COMMAND_HISTORY = 'mavenCommandHistory';
 const RECENT_GOAL_LIMIT = 20;
+export const MAVEN_PHASES = ['clean', 'validate', 'compile', 'test-compile', 'test', 'package', 'verify', 'install', 'site', 'deploy'];
 type MavenOptions = string | string[];
 type Flag = 'skipTests' | 'offline';
 
@@ -16,20 +19,28 @@ interface ProjectPick extends vscode.QuickPickItem {
   pomPath: string;
 }
 
-type GoalPick = vscode.QuickPickItem & { goal?: string };
+type GoalPick = vscode.QuickPickItem & { goal?: string; debug?: boolean };
 
-/* IDEA's Maven tool window, mapped onto the commands and settings of "Maven for Java".
- * Every execution goes through that extension's terminal (same mvn, settings.xml and options). */
+interface MavenFavorite {
+  alias: string;
+  command: string;
+  debug?: boolean;
+}
+
 export class MavenTools implements vscode.Disposable {
   private readonly subscriptions: vscode.Disposable[] = [];
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
   private recentGoals: string[];
+  private history: MavenGoal[];
+  readonly runner: MavenRunner;
   skipTests = false;
   offline = false;
 
   constructor(private readonly context: vscode.ExtensionContext, private readonly log: (text: string) => void) {
     this.recentGoals = context.workspaceState.get<string[]>(RECENT_GOALS, []);
+    this.history = context.workspaceState.get<MavenGoal[]>(COMMAND_HISTORY, []);
+    this.runner = new MavenRunner(log, goal => this.recordCommand(goal));
     this.subscriptions.push(
       ...Object.entries({
         'ideaHabits.maven.syncAll': () => this.syncAll(),
@@ -37,9 +48,10 @@ export class MavenTools implements vscode.Disposable {
         'ideaHabits.maven.refresh': () => this.reload(),
         'ideaHabits.maven.addProject': () => this.addProject(),
         'ideaHabits.maven.unlinkProject': (argument: { pomPath?: string }) => this.unlinkProject(argument?.pomPath),
-        'ideaHabits.maven.runGoal': () => this.run('maven.goal.execute'),
+        'ideaHabits.maven.runGoal': () => this.projectGoal(),
+        'ideaHabits.maven.runSelection': (selection: MavenGoal[]) => this.runner.run(selection),
         'ideaHabits.maven.executeGoal': () => this.executeGoal(),
-        'ideaHabits.maven.history': () => this.run('maven.history'),
+        'ideaHabits.maven.history': () => this.runHistory(),
         'ideaHabits.maven.generateSources': () => this.onRoots(['generate-sources']),
         'ideaHabits.maven.downloadSources': () => this.downloadSources(),
         'ideaHabits.maven.showDependencies': (argument?: { pomPath?: string }) => this.showDependencies(argument?.pomPath),
@@ -48,13 +60,11 @@ export class MavenTools implements vscode.Disposable {
         'ideaHabits.maven.offline': () => this.toggle('offline'),
         'ideaHabits.maven.offlineOff': () => this.toggle('offline'),
         'ideaHabits.maven.settings': () => this.run('workbench.action.openSettings', '@ext:vscjava.vscode-maven'),
-        /* Rows of the Maven view: a lifecycle phase, or a goal on one POM (no goal: Maven for Java asks). */
         'ideaHabits.maven.phase': (argument: { pomPath?: string; phase?: string }) => argument?.pomPath && argument.phase ?
-          this.run(`maven.goal.${argument.phase}`, { pomPath: argument.pomPath }) : Promise.resolve(),
+          this.runner.run([{ pomPath: argument.pomPath, goal: argument.phase }]) : Promise.resolve(),
         'ideaHabits.maven.goal': (argument: { pomPath?: string; goal?: string }) => argument?.pomPath ?
-          this.run('maven.goal.custom', argument.pomPath, argument.goal) : Promise.resolve(),
-        'ideaHabits.maven.projectGoal': (argument: { pomPath?: string }) => argument?.pomPath ?
-          this.run('maven.goal.execute', { uri: vscode.Uri.file(path.dirname(argument.pomPath)).toString() }) : Promise.resolve(),
+          this.customGoal(argument.pomPath, argument.goal) : Promise.resolve(),
+        'ideaHabits.maven.projectGoal': (argument: { pomPath?: string }) => this.projectGoal(argument?.pomPath),
         'ideaHabits.maven.openPom': (argument: { pomPath?: string }) => argument?.pomPath ?
           vscode.commands.executeCommand('vscode.open', vscode.Uri.file(argument.pomPath)) : Promise.resolve(),
         'ideaHabits.maven.effectivePom': (argument: { pomPath?: string }) => argument?.pomPath ?
@@ -190,17 +200,63 @@ export class MavenTools implements vscode.Disposable {
     if (target) await this.run('maven.project.showDependencies', { pomPath: target });
   }
 
-  /* IDEA "Execute Maven Goal": type a command or pick a recent one, then the project it runs on.
-   * Maven for Java runs it in its terminal and keeps its own history too. */
+  private async projectGoal(pomPath?: string): Promise<void> {
+    const target = pomPath ?? (await this.pickProject('选择要执行命令的 Maven 项目'))?.pomPath;
+    if (!target) return;
+    const favorites = vscode.workspace.getConfiguration('maven', vscode.Uri.file(target))
+      .get<MavenFavorite[]>('terminal.favorites', []);
+    const items: GoalPick[] = [
+      { label: '自定义 Maven 命令…' },
+      ...favorites.map(favorite => ({
+        label: favorite.alias || favorite.command, description: favorite.command, goal: favorite.command, debug: favorite.debug
+      })),
+      ...MAVEN_PHASES.map(phase => ({ label: phase, goal: phase }))
+    ];
+    const picked = await vscode.window.showQuickPick(items, { title: 'Maven', placeHolder: '选择阶段或收藏命令', matchOnDescription: true });
+    if (!picked) return;
+    if (picked.debug && picked.goal) {
+      if (!vscode.workspace.isTrusted) throw new Error('执行 Maven 需要信任当前工作区。');
+      const project = await readPom(target);
+      if (project) await this.run('maven.plugin.debug', { command: picked.goal, plugin: { project } });
+      return;
+    }
+    await this.customGoal(target, picked.goal);
+  }
+
+  private async customGoal(pomPath: string, input?: string): Promise<void> {
+    const goal = (input ?? await this.pickGoal())?.trim();
+    if (goal) await this.runner.run([{ pomPath, goal }]);
+  }
+
+  private async recordCommand(entry: MavenGoal): Promise<void> {
+    this.history = [entry, ...this.history.filter(item => item.pomPath !== entry.pomPath || item.goal !== entry.goal)]
+      .slice(0, RECENT_GOAL_LIMIT);
+    this.recentGoals = [entry.goal, ...this.recentGoals.filter(goal => goal !== entry.goal)].slice(0, RECENT_GOAL_LIMIT);
+    await Promise.all([
+      this.context.workspaceState.update(COMMAND_HISTORY, this.history),
+      this.context.workspaceState.update(RECENT_GOALS, this.recentGoals)
+    ]);
+  }
+
+  private async runHistory(): Promise<void> {
+    const items = this.history.flatMap(entry => {
+      const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(entry.pomPath));
+      return folder ? [{ label: entry.goal, description: `${folder.name} · ${path.relative(folder.uri.fsPath, entry.pomPath)}`, entry }] : [];
+    });
+    if (!items.length) {
+      void vscode.window.showInformationMessage('当前工作区没有 IDEA Habits 的 Maven 执行记录。');
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(items, { title: 'Maven', placeHolder: '选择最近执行的命令', matchOnDescription: true });
+    if (picked) await this.runner.run([picked.entry]);
+  }
+
   private async executeGoal(): Promise<void> {
     const goal = await this.pickGoal();
     if (!goal) return;
     const project = await this.pickProject('选择要执行命令的 Maven 项目');
     if (!project) return;
-    this.log(`maven · custom goal · ${project.pomPath} · ${goal}`);
-    await this.run('maven.goal.custom', project.pomPath, goal);
-    this.recentGoals = [goal, ...this.recentGoals.filter(item => item !== goal)].slice(0, RECENT_GOAL_LIMIT);
-    await this.context.workspaceState.update(RECENT_GOALS, this.recentGoals);
+    await this.customGoal(project.pomPath, goal);
   }
 
   /* The typed text becomes a "run this" entry above the recent commands that contain it. */
@@ -228,8 +284,7 @@ export class MavenTools implements vscode.Disposable {
   private async onRoots(goals: string[]): Promise<void> {
     const workspace = await discover();
     if (!workspace.roots.length) throw new Error('工作区里没有找到 pom.xml。');
-    this.log(`maven · ${goals.join(' ')} · ${workspace.roots.length} root(s)`);
-    for (const root of workspace.roots) await this.run('maven.goal.custom', root.pomPath, goals.join(' '));
+    await this.runner.run(workspace.roots.flatMap(root => goals.map(goal => ({ pomPath: root.pomPath, goal }))));
   }
 
   private async downloadSources(): Promise<void> {

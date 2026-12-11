@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+## 1.1.9
+
+- Commit window repository rows now collapse or expand when you double-click the repository name; the caret remains available for single-click toggling.
+- Conflicts now follow IDEA's flow instead of VS Code's merge editor. **Resolve Conflicts** (the Commit and Log operation rows, the file menu and the new `Git: 解决冲突…` command) opens IDEA's Conflicts dialog: the conflicted files with per-file **您的版本** / **他们的版本** buttons, **自动解决** (the magic wand), **手动解决** and **接受并完成**.
+- The merge window is IDEA's three-sided view — Yours | Merge Result | Theirs. Non-conflicting changes are applied automatically; each change has accept, append and ignore actions, Ctrl/Cmd+click resolves a conflict in one step, the magic wand resolves simple conflicts, and Revert Resolution restores a resolved change. F7 / Shift+F7 moves between changes, Ctrl/Cmd+Enter (or ⌘S / Ctrl+S) applies the result and stages the file, and Accept Left / Right replaces it with one side. Binary files keep the two accept buttons. Delete/modify conflicts remove the file when the deleted side wins, and the rebase sides swap as before.
+- IDEA's **Before launch: Build** for Maven projects. A task of the new type `ideaHabits.build` (`mainClass`, optional `projectName`) asks the Java language server for the runtime classpath the debugger is about to launch with, maps every workspace output folder on it to its Maven module and runs `mvn -pl … -am compile` in each reactor — so a launch no longer starts on an emptied or stale `target/classes`, and only what the launch classpath needs is compiled. Reference the task as the `preLaunchTask` of the Java launch configuration with the same `mainClass`. The build writes debug information unless `maven.compiler.debug` is set in `maven.executable.options`; configurations started together queue their builds per folder and compile a shared module once; the summary terminal opens only when the build fails, and the status bar entry or the terminal's close button cancels the Maven process.
+
 ## 1.1.8
 
 - Git Log commits: ⌘C / Ctrl+C copies the selected commit as `<author> <subject> <date>`, with `Today` and `Yesterday` for the last two days; ⌥⇧⌘C / Ctrl+Alt+Shift+C copies the revision number and F2 edits the message. The date column shows the author date, the date IDEA's log shows and a rebase leaves unchanged. A text selection in the row keeps the ordinary copy.
